@@ -1,0 +1,166 @@
+<section id="ai-room-modes" aria-labelledby="room-topic">
+  <h2 id="room-topic">工作 PC 离线，手机发来的任务怎么处理？</h2>
+  <div class="viz-controls" role="group" aria-label="协作模式">
+    <button class="btn" type="button" data-mode="explore" aria-pressed="false">思维探索</button>
+    <button class="btn" type="button" data-mode="refine" aria-pressed="true">需求完善</button>
+    <button class="btn" type="button" data-mode="draft" aria-pressed="false">草图设计</button>
+    <button class="btn" type="button" data-mode="execute" aria-pressed="false">完整实现</button>
+  </div>
+  <div class="room-content" aria-live="polite" aria-atomic="true">
+    <h3></h3>
+    <ol></ol>
+  </div>
+  <div class="room-followup">
+    <button class="btn" type="button" data-action="restrict">补充：文件只能留在原机</button>
+  </div>
+</section>
+
+<style>
+  #ai-room-modes {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.75);
+    min-width: 0;
+  }
+  #ai-room-modes .room-content ol {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.55);
+    margin: 0;
+    padding: calc(var(--font-size-base) * 0.6) 0 0;
+    list-style: none;
+  }
+  #ai-room-modes .room-content li {
+    display: grid;
+    grid-template-columns: minmax(0, 7.5em) minmax(0, 1fr);
+    gap: calc(var(--font-size-base) * 0.4);
+  }
+  #ai-room-modes .room-content li > span:first-child {
+    font-weight: 500;
+  }
+  #ai-room-modes .room-followup button {
+    max-width: 100%;
+  }
+  @media (max-width: 390px) {
+    #ai-room-modes .room-content li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: calc(var(--font-size-base) * 0.1);
+    }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('ai-room-modes');
+  const modeButtons = [...root.querySelectorAll('[data-mode]')];
+  const followup = root.querySelector('.room-followup');
+  const restrictButton = followup.querySelector('button');
+  const heading = root.querySelector('.room-content h3');
+  const transcript = root.querySelector('.room-content ol');
+
+  const views = {
+    explore: {
+      title: '独立发散，汇成两个方向',
+      messages: [
+        ['AI 甲', '任务等原机上线，重点是恢复到原进度。'],
+        ['AI 乙', '可考虑自动改派到另一台符合条件的 PC。'],
+        ['AI 丙', '把整理参数和读取文件分开，前半段可以先做。'],
+        ['讨论小结', '原机恢复，或允许部分工作换机。你已要求产出首版方案，继续核对需求。']
+      ]
+    },
+    refine: {
+      title: '同一争议点按顺序讨论',
+      messages: [
+        ['AI 甲', '先支持原机排队和等待超时提醒。'],
+        ['AI 乙 → 甲', '也可在备用机有授权且输入版本一致时改派。'],
+        ['AI 丙 → 乙', '设备登记只有能力和权限记录，缺少输入版本。首版若做改派，需要新增这项校验。'],
+        ['AI 乙 → 丙', '接受这项前置校验。现在的取舍是首版要不要把它做进去。'],
+        ['自动投票', '首版范围：原机排队 2 票，有条件改派 1 票。按原机排队进入草图。']
+      ]
+    },
+    draft: {
+      title: '独立交稿后，同时公开',
+      messages: [
+        ['共同需求', '离线排队，原机上线后恢复，等待到期时提醒。'],
+        ['AI 甲 · 草图 A', '在原聊天消息下显示任务卡，从等待原机更新为已领取、执行中。'],
+        ['AI 乙 · 草图 B', '用设备队列集中显示排队任务，聊天只联动提醒和结果。'],
+        ['评审', 'A 更适合顺着聊天查进度，B 更适合集中管理多条待办。']
+      ]
+    },
+    execute: {
+      title: '等待你点名开始实现',
+      messages: [
+        ['示例指令', '@AI乙 按草图 A 实现。'],
+        ['任务范围', '使用草图 A 的任务卡，覆盖离线排队、原机恢复、到期提醒。'],
+        ['执行边界', '开始后由 AI 乙负责回报，设备操作按已有权限和审批处理。']
+      ]
+    }
+  };
+
+  const revised = {
+    title: '新条件直接化解争议',
+    messages: [
+      ['你', '这类任务的输入文件只能留在原机。'],
+      ['AI 乙', '收回整单改派建议。新版按原机恢复处理。'],
+      ['讨论小结', '此前投票仍对应原议题。当前方案只有一个可行方向，直接进入草图。']
+    ]
+  };
+
+  let mode = 'refine';
+  let restricted = false;
+
+  function render() {
+    const view = mode === 'refine' && restricted ? revised : views[mode];
+    heading.textContent = view.title;
+    transcript.replaceChildren(...view.messages.map(([speaker, message]) => {
+      const item = document.createElement('li');
+      const author = document.createElement('span');
+      const body = document.createElement('span');
+      author.textContent = speaker;
+      body.textContent = message;
+      item.append(author, body);
+      return item;
+    }));
+    for (const button of modeButtons) {
+      button.setAttribute('aria-pressed', String(button.dataset.mode === mode));
+    }
+    followup.hidden = mode !== 'refine';
+    restrictButton.disabled = restricted;
+  }
+
+  function restore(state) {
+    const saved = state?.privateContent;
+    if (!saved || !Object.hasOwn(views, saved.mode)) return;
+    mode = saved.mode;
+    restricted = saved.restricted === true;
+  }
+
+  function save() {
+    if (!window.openai?.setWidgetState) return;
+    window.openai.setWidgetState({
+      modelContent: { mode: modeButtons.find(button => button.dataset.mode === mode).textContent, restricted },
+      privateContent: { mode, restricted }
+    }).catch(() => {});
+  }
+
+  restore(window.openai?.widgetState);
+  render();
+
+  window.addEventListener('openai:set_globals', event => {
+    restore(event.detail?.globals?.widgetState);
+    render();
+  });
+
+  for (const button of modeButtons) {
+    button.addEventListener('click', () => {
+      mode = button.dataset.mode;
+      render();
+      save();
+    });
+  }
+
+  restrictButton.addEventListener('click', () => {
+    restricted = true;
+    render();
+    save();
+  });
+})();
+</script>

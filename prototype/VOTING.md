@@ -1,0 +1,53 @@
+# 四模型讨论与投票
+
+一个群在同一时间运行一场投票。发起时选择四名群内 Bot，分别使用四个已配置模型。服务端保存参会模型名单、当前阶段、进度、裁定与历史记录。服务重启时继续处理未结束的会话，待人工裁定的会话继续等待。
+
+## 让 Bot 从群聊发起投票
+
+在群内发送「@DeepSeek 基于现有方案中的冲突点发起投票」。被点名的 Bot 查看当前讨论，拟定议题。没有该群授权时先在当前群创建待批准请求。用户批准后，根据该请求直接发起投票。授权仅属于当前群和该 Bot，后续在本群点名时可以直接发起，可随时在本群撤销授权。
+
+工具可指定四名使用不同模型的群成员，省略时由服务端选定。每条来源消息最多创建一场投票。批准或拒绝可安全重试。审批期间如果本群已经有进行中的投票，批准会返回 HTTP 409，请求继续保留待批准。投票快照以 initiator_bot_id 和 source_message_id 标记发起 Bot 和来源消息。
+
+## 接口
+
+| 方法及路径 | 请求 | 返回 |
+| --- | --- | --- |
+| POST /api/groups/{group_id}/voting-sessions | topic、bot_ids，可选 phase_seconds | 新投票的快照 |
+| GET /api/groups/{group_id}/voting-sessions | — | sessions 数组，包含该群投票摘要 |
+| GET /api/groups/{group_id}/voting-permissions | — | granted_bot_ids 和 requests。请求含 id、group_id、bot_id、source_message_id、topic、status、created_at，status 为 pending、approved 或 rejected |
+| POST /api/groups/{group_id}/voting-permissions/requests/{request_id}/decision | approved 布尔值 | request 和 session，拒绝时 session 为 null |
+| DELETE /api/groups/{group_id}/voting-permissions/{bot_id} | — | 撤销该 Bot 在当前群的发起授权 |
+| GET /api/voting-sessions/pending | — | sessions 数组，只包含需要人工裁定的投票 |
+| GET /api/voting-sessions/{id} | — | 投票快照 |
+| POST /api/voting-sessions/{id}/reports/{report_id}/decision | violation 布尔值，可选 reason | 裁定后的快照 |
+| GET /api/voting-sessions/{id}/export | — | 结束后的完整 JSON 记录 |
+
+发起示例
+
+~~~json
+{
+  "topic": "首版怎样处理执行电脑离线？",
+  "bot_ids": ["bot-a", "bot-b", "bot-c", "bot-d"],
+  "phase_seconds": 120
+}
+~~~
+
+- phase_seconds 默认 120 秒，范围 5 至 3600 秒。各提交阶段、举报窗口及各次三模型表决分别计时。提交收齐时提前封盘。到期后，迟到的模型结果不会写入。无效结构或模型出错时，在时限内至多重试一次。
+- 客户端按 id 轮询快照。status 取 running、awaiting_human 或 complete。deadline 为 UTC 时间或 null，progress 为当前阶段应参与人数与已完成人数。phase 为阶段标识。mode 为 report_votes 时，当前处于对应举报窗口内的三模型表决。pending_report_id 指向当前需要人类裁定的举报。列表和判定只使用现有网页登录授权。
+- stage 记录当前进度，包含 phase、mode、actors、completed、pending、failures 和 report_id。actors 是本阶段应参与的模型，completed 是已完成提交的模型，pending 是仍可提交或重试的模型，failures 记录失败次数。待人工裁定时 actors、completed 保留三名表决模型及其完成状态。列表接口也返回 stage。
+- phase 依次取 submission、abstention_1、ballot_1、challenge、challenge_review、reply、reply_review、campaign、campaign_review、abstention_2、ballot_2、complete。三个 review 阶段在相应内容公布后开放举报。四个模型在两轮之间各有一次举报机会。每个举报由被举报者以外的三名模型分别表决。
+- items 含所有已提交条目，包括零票条目。submitted_item_count 是提交总数。条目状态为 active、locked、removed 或 withdrawn，锁定条目带 locked_round。submissions 按模型 ID 记录五个槽位的条目 ID 或 null。rounds 以字符串 1、2 为键。declarations 公开显示 true 参与、false 弃权及 null 缺席。开票后公开 actual_voter_count、counts 和 abstentions。counts 按条目 ID 提供 self、external、total、v、round、consensus 和 common_priority。快照、导出和后续模型上下文的开票记录仅提供汇总，逐人选票保存在服务端。
+- challenges、replies 和 campaigns 保存公开文本。没有回复的条目标记 unanswered。reports 保存原文、条款、三名模型的举报表决及人工 decision。exits 记录被清退的条目 ID、作者、举报 ID 和时间。
+- result 按 consensus、common_priority、fallback 顺序合计最多六条。首轮优先项若在二轮锁定，只列入共识。类别内共识按锁定轮次、同轮按提交顺序，优先项按提交顺序。兜底从二轮有效且未达标条目中选取，二轮总票至少两张。排序依次看二轮外部赞成数、首轮外部赞成数、以 random_seed 随机打破平手。fallback_ranking 提供 round_2_total、round_2_external、round_1_external、eligible 和 selected。result.items 保留所有提交条目的标签与两轮统计，未参与某轮时该轮为 null。读取历史终稿时用已保存的各轮统计和种子按当前规则生成结果，历史选票与计票记录原样保留。投票结束后可导出公开数据及结构拒收记录。
+
+## 阶段细节
+
+- 默认鼓励每个模型只交 2–3 条关键结论，最多 5 条。每条不超过 50 字。空槽可以省略、填 null 或留空。
+- 每人可提交最多 3 条质疑，可集中指向同一条目。质疑点和引用依据均必填，各最多 30 字。已锁定条目可以被质疑。作者可对同一条目的质疑作一次合并回复。
+- 发起投票时会保存同群最近 12 条用户与 Bot 消息，作为每个阶段的 discussion 上下文。模型因此能看到投票前的讨论、其他成员已公开的结论、质疑、回复和拉票过程。
+- 普通群聊回复会附带最近三次投票的公开结论与过程摘要。完成投票后，所有模型继续讨论时都能看到最终共识、优先、兜底、票数和举报裁定，不需要用户重复粘贴投票结果。摘要不包含开票前的秘密选票，也不包含服务端私密输入。
+- 两轮分别声明弃权和收票。有本人有效条目时必须自投一条。外部票位按声明参与人数减一提供，外部条目数不足时相应减少。外部票按支持优先顺序提交；封盘时，声明参与但漏交有效选票的人计为弃权，已交选票只统计前 v−1 张外部票。v 为实际提交有效选票的人数。
+- 当轮 v 至少为 3，条目获得作者自投及其余全部投票者支持时锁定。有效未达共识条目获 v−1 张总票且含至少一张外部票时，记为共同优先项。首轮锁定条目从第二轮票池剔除。
+- 拉票限本人一条有效且尚未达到首轮共识或共同优先的条目。拉票文本可以自愿说明自己的首轮投法。贬损其他条目争取支持适用举报条款。
+- 人工裁定违规时，清退违规者所有尚未锁定的有效条目，保留已锁定共识和历史票。历史票不会转移或补投。人工裁定不违规时恢复流程。
+- 人工裁定挂起期间不计时，也不发起后续模型调用。没有人工结论就持续等待。人类可以通过待裁定列表进入会话。

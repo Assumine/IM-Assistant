@@ -1,0 +1,382 @@
+/* Black and white: a white (or #181818) ground, quiet grey steps of the ink over it, and color that comes only
+   from the bots; amber marks "needs you" and red marks errors. Values per docs/design/visual-language.md. */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+:root {
+  color-scheme: light dark;
+  --background: #ffffff;
+  --surface: #f6f6f6;
+  /* The window's bar and rail: a step off the list column beside them, in either theme. */
+  --window-chrome: #f2f2f2;
+  --bubble-agent: #f0f0f0;
+  --bubble-user: #dcecff;
+  --border: rgba(26, 28, 31, 0.078);
+  --text: #1a1c1f;
+  --text-rgb: 26, 28, 31;
+  --secondary: #5f6062;
+  --tertiary: #8e8f90;
+  --accent-fill: #1a1c1f;
+  --accent: #1a1c1f;
+  --on-accent: #ffffff;
+  --accent-dim: #d9d9d9;
+  --danger: #e02e2a;
+  /* Destructive buttons: a deeper red that keeps white text readable in both schemes. */
+  --danger-fill: #e02e2a;
+  --on-danger: #ffffff;
+  --warning: #f0a030;
+  /* A notification dot for what failed (docs/design/notification-dots.md): a coral beside the amber, not --danger. */
+  --dot-failed: #c4503e;
+  --star: #b88700;
+  --on-warning: #000000;
+  --attention: #936000;
+  --code-background: #f4f4f4;
+  --added: #2e7d32;
+  /* A pull request's state, on its symbol only (PullChip): GitHub's colors, so it reads at a glance. */
+  --pr-open: #1f883d;
+  --pr-merged: #8250df;
+  --pr-closed: #cf222e;
+  --removed: #c62828;
+  /* Floating menus and account panel. */
+  --panel: #ffffff;
+  /* The Mac chat's bubbles (a step stronger than the iPhone's). */
+  --chat-agent: #eeeeee;
+  --chat-user: #dcecff;
+  /* Floating transcript controls (chevrons, Jump to latest, inspector actions). */
+  --chat-button: #eeeeee;
+  /* Light: the message box is the page color; dark: a lighter fill. */
+  --composer-fill: var(--background);
+  /* The 1px outline on floating layers: the message box, sheets, dialogs and menus. */
+  --outline: rgba(26, 28, 31, 0.117);
+  --chrome-fill: #f3f3f3;
+  --chrome-stroke: rgba(26, 28, 31, 0.078);
+  --stroke-strong: rgba(26, 28, 31, 0.117);
+  --roster-selected: rgba(26, 28, 31, 0.053);
+  /* Grok's frosted floating surfaces (title pill, call bar). */
+  --frosted: rgba(244, 244, 244, 0.82);
+  /* The dim behind sheets and dialogs. */
+  --scrim: rgba(0, 0, 0, 0.3);
+  /* Sheets and dialogs: a card a step above the page, groups of rows and text fields as quiet
+     tints over it (they stack, so a field inside a group reads a step stronger). */
+  --sheet: #ffffff;
+  --group: rgba(var(--text-rgb), 0.049);
+  --field: rgba(var(--text-rgb), 0.053);
+  /* The chosen option in segmented choices and chips. */
+  --chip-on: #ffffff;
+  --chip-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+
+  /* Corner radii and shadows: one scale for every surface. */
+  --radius-xs: 7.5px;
+  --radius-s: 10px;
+  --radius-m: 12.5px;
+  --radius-l: 15px;
+  --radius-xl: 20px;
+  --radius-pill: 999px;
+  --shadow-s: 0 2px 20px rgba(0, 0, 0, 0.06);
+  --shadow-m: 0 0 0 0.5px var(--border), 0 8px 16px -4px rgba(0, 0, 0, 0.12);
+  --shadow-l: 0 8px 16px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.05);
+  --shadow-xl: 0 8px 16px rgba(0, 0, 0, 0.07), 0 2px 6px rgba(0, 0, 0, 0.05);
+
+  /* The Mac text preference: conversation size / 12 pt scales the chrome too. */
+  --scale: 1;
+  --conversation: 12px;
+  /* Markdown headings and code follow the conversation's own text size. */
+  --md-scale: var(--scale);
+
+  /* Grok Bot's motion. */
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+  /* Arrivals: fast out, a long settle, no overshoot. */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --hover: 0.12s var(--ease);
+  --fade: 0.12s var(--ease);
+  --press: 0.05s var(--ease);
+  --morph: 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+  /* Critically damped 0.3 s spring. */
+  --spring: linear(0, 0.0712, 0.2244, 0.3992, 0.5638, 0.7018, 0.8077, 0.8834, 0.9342, 0.9663, 0.9853, 0.9958, 1.0009, 1.0028, 1.0029, 1);
+  --layout: 0.3s var(--spring);
+
+  --font: -apple-system, BlinkMacSystemFont, 'Segoe UI', system-ui, sans-serif;
+  --mono: ui-monospace, 'SF Mono', SFMono-Regular, Menlo, 'DejaVu Sans Mono', monospace;
+}
+
+/* The type ramp (lib/fonts.ts maps the macOS style names onto it). It is declared again wherever
+   --scale is reset (the island stays at the default size), so it resolves against that scale. */
+:root,
+.island {
+  --text-large-title: calc(26px * var(--scale));
+  --text-title: calc(20px * var(--scale));
+  --text-title2: calc(18px * var(--scale));
+  --text-title3: calc(16px * var(--scale));
+  --text-body: calc(14px * var(--scale));
+  --text-callout: calc(13px * var(--scale));
+  --text-caption: calc(12px * var(--scale));
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #181818;
+    --surface: #141414;
+    --window-chrome: #202020;
+    --bubble-agent: #1c1c1c;
+    --bubble-user: #3a3a3a;
+    --border: rgba(255, 255, 255, 0.084);
+    --text: #dfdfdf;
+    --star: #f5c542;
+    --text-rgb: 255, 255, 255;
+    --secondary: #bcbcbc;
+    --tertiary: #8b8b8b;
+    --accent-fill: #dfdfdf;
+    --accent: #dfdfdf;
+    --on-accent: #2d2d2d;
+    --accent-dim: #333333;
+    --danger: #ff6764;
+    --danger-fill: #e02e2a;
+    --dot-failed: #e07a66;
+    --code-background: #111111;
+    --attention: #ecaf52;
+    --added: #8fd18b;
+    --pr-open: #3fb950;
+    --pr-merged: #a371f7;
+    --pr-closed: #f85149;
+    --removed: #f0a7a7;
+    --panel: #2d2d2d;
+    --chat-agent: #262626;
+    --chat-user: #363636;
+    --chat-button: #303030;
+    --composer-fill: #2d2d2d;
+    --chrome-fill: #181818;
+    --chrome-stroke: rgba(255, 255, 255, 0.084);
+    --stroke-strong: rgba(255, 255, 255, 0.156);
+    --roster-selected: rgba(255, 255, 255, 0.078);
+    --frosted: rgba(35, 35, 35, 0.82);
+    --scrim: rgba(0, 0, 0, 0.5);
+    --sheet: #363636;
+    --group: rgba(var(--text-rgb), 0.052);
+    --field: rgba(var(--text-rgb), 0.078);
+    --chip-on: rgba(var(--text-rgb), 0.15);
+    --chip-shadow: none;
+    --outline: rgba(255, 255, 255, 0.156);
+    --shadow-m: 0 0 0 0.5px var(--border), 0 8px 16px -4px rgba(0, 0, 0, 0.35);
+    --shadow-l: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+    --shadow-xl: 0 8px 16px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.2);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --hover: 0s;
+    --fade: 0s;
+    --press: 0s;
+    --morph: 0s;
+    --layout: 0s;
+  }
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+body {
+  background: var(--background);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: calc(14px * var(--scale));
+  font-weight: 430;
+  line-height: normal;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+  cursor: default;
+}
+
+/* No scroll bars anywhere. */
+::-webkit-scrollbar {
+  display: none;
+}
+* {
+  scrollbar-width: none;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: none;
+  padding: 0;
+  margin: 0;
+  text-align: inherit;
+}
+/* Anything clickable shows the pointing hand; :where keeps it below each view's own cursor. */
+:where(button:not(:disabled), a[href], [role='button'], [role='tab'], [role='switch'], [role='menuitem'], [role='menuitemradio'], [role='option'], select, summary) {
+  cursor: pointer;
+}
+/* A drag in progress (lib/pointer-drag.ts, ResizeHandle) keeps its cursor wherever the pointer goes. */
+.pointer-dragging,
+.pointer-dragging *,
+.pointer-dragging *::after {
+  cursor: grabbing !important;
+}
+.col-resizing,
+.col-resizing *,
+.col-resizing *::after {
+  cursor: col-resize !important;
+}
+button:focus-visible,
+[role="separator"]:focus-visible {
+  outline: 2px solid var(--secondary);
+  outline-offset: -2px;
+}
+button:disabled {
+  cursor: default;
+}
+
+input,
+textarea {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  outline: none;
+  padding: 0;
+  margin: 0;
+  resize: none;
+}
+input::placeholder,
+textarea::placeholder {
+  color: var(--tertiary);
+}
+
+.selectable {
+  user-select: text;
+  cursor: text;
+}
+
+::selection {
+  background: rgba(var(--text-rgb), 0.2);
+}
+
+a {
+  color: inherit;
+}
+
+/* Layout and text primitives (components/Stack.tsx, Text.tsx). */
+.hstack {
+  display: flex;
+}
+.vstack {
+  display: flex;
+  flex-direction: column;
+}
+.spacer {
+  flex: 1;
+}
+.icon-slot {
+  flex: none;
+}
+.truncate {
+  min-width: 0;
+  /* Never wider than its box: in a column that doesn't stretch it (align flex-start), a nowrap line would
+     otherwise be as wide as its text and run over what sits beside the column. */
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.line-clamp {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* Headings carry structure; each sets its own type with Text. */
+h1,
+h2,
+h3 {
+  margin: 0;
+  font: inherit;
+}
+
+/* The shared fade for views and rows that appear. */
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+.fade-in {
+  animation: fade-in var(--fade) both;
+}
+
+/* Hover/press feedback shared by plain buttons (PressScale). */
+.press {
+  transition: transform var(--press);
+}
+.press:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.drag {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* A scrolling page's edges: what scrolls past its top or bottom blurs and fades into the ground, shown only while
+   there is more that way (scroll-driven, so a page that doesn't scroll has none). Each sits in the scroller's flow,
+   taking no room. */
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before,
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
+  content: '';
+  position: sticky;
+  z-index: 3;
+  display: block;
+  flex: none;
+  height: 28px;
+  pointer-events: none;
+  opacity: 0;
+  backdrop-filter: blur(12px);
+  animation: linear both;
+  animation-timeline: scroll(nearest block);
+}
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before {
+  top: 0;
+  margin-bottom: -28px;
+  background: linear-gradient(to bottom, var(--background), transparent);
+  -webkit-mask-image: linear-gradient(to bottom, #000 30%, transparent);
+  mask-image: linear-gradient(to bottom, #000 30%, transparent);
+  animation-name: scroll-edge-in;
+  animation-range: 0 24px;
+}
+:is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
+  bottom: 0;
+  margin-top: -28px;
+  background: linear-gradient(to top, var(--background), transparent);
+  -webkit-mask-image: linear-gradient(to top, #000 30%, transparent);
+  mask-image: linear-gradient(to top, #000 30%, transparent);
+  animation-name: scroll-edge-out;
+  animation-range: calc(100% - 24px) 100%;
+}
+@keyframes scroll-edge-in {
+  to { opacity: 1; }
+}
+@keyframes scroll-edge-out {
+  from { opacity: 1; }
+  to { opacity: 0; }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::before,
+  :is(.card-form, .settings-computers, .market-scroll, .market-panel-scroll, .details-scroll, .bot-form, .group-scroll, .routine-form, .bot-conversation-scroll, .create-body, .import-body, .bot-template-body)::after {
+    backdrop-filter: none;
+  }
+}

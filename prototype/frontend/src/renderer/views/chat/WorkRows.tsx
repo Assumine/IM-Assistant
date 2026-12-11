@@ -1,0 +1,174 @@
+import { useState, type ReactNode } from 'react'
+import type { Bot } from '@shared/models'
+import { canCutIn, heldForUsage, taskLine, pendingAsks, waitsForUsage, whereLine, wherePath, workSections, type WorkTask } from '@shared/work'
+import { BotAvatar } from '../../components/Avatar'
+import { Button, IconButton } from '../../components/Controls'
+import { Icon } from '../../components/Icon'
+import { HStack, VStack } from '../../components/Stack'
+import { Text } from '../../components/Text'
+import { useTr } from '../../lib/use-language'
+import { useStore } from '../../store/context'
+import { threadMark } from '../../lib/notification-dot'
+import { CutInDialog, StopWorkDialog } from './WorkDialogs'
+import { WorkDot } from './WorkMark'
+import { ThreadStatusMark } from './ThreadStatusMark'
+import { Timer } from './WorkingIndicator'
+import { WorkWhere } from './WorkWhere'
+import './work.css'
+
+/**
+ * What a bot works on now and what waits, with their actions: its threads (tasks that need the user, then the
+ * working ones; Stop) and its event box (the waiting ones, numbered in the order they will be taken; First, Cut in,
+ * Drop; one held near the agent's usage limit also starts anyway, or opens the bot's Settings (`openSettings`) where
+ * that slowing is turned off). A row of a task a thread has opens its thread (`openThread`); one that needs the user
+ * calls `openCard`.
+ *
+ * On the bot's Details they are two titled cards, **Threads** (`2 / 3`, with a faint row per thread not in use) and
+ * **Event box** (how many wait). `plain` is the view of all bots: one card of the same rows, no titles, no free rows.
+ */
+export function LiveWork({ bot, openCard, openThread, openSettings, plain = false }: { bot: Bot; openCard: (taskId: string) => void; openThread: (taskId: string) => void; openSettings: () => void; plain?: boolean }) {
+  const tr = useTr()
+  const store = useStore()
+  const { threads, inUse, atOnce, free, box } = workSections(bot.work, bot.maxThreads)
+  const asks = pendingAsks(store.allEntries(bot.id), tr)
+  const cutIn = canCutIn(bot.work, bot.maxThreads)
+  const offline = store.isOffline
+  const [stopping, setStopping] = useState<string | null>(null)
+  const [cuttingIn, setCuttingIn] = useState<WorkTask | null>(null)
+  const stop = (task: WorkTask) => <IconButton title="Stop" icon="stop.fill" size={24} disabled={offline} onClick={() => setStopping(task.id)} />
+  const threadRows = threads.map((task) =>
+    task.status === 'needsYou' ? (
+      <WorkRow key={task.id} task={task} line={asks.get(task.id) || taskLine(task, tr)} open={() => openCard(task.id)} onHover={stop(task)} />
+    ) : (
+      <WorkRow
+        key={task.id}
+        task={task}
+        line={taskLine(task, tr)}
+        open={task.thread ? () => openThread(task.id) : undefined}
+        time={task.startedAt !== null ? <Timer since={task.startedAt} /> : null}
+        onHover={stop(task)}
+      />
+    ),
+  )
+  const boxRows = box.map((task, at) => (
+    <WorkRow
+      key={task.id}
+      task={task}
+      number={at + 1}
+      line={taskLine(task, tr)}
+      always={at === 0 && cutIn ? <Button kind="secondary" className="work-row-button" disabled={offline} onClick={() => setCuttingIn(task)}>Cut in</Button> : null}
+      onHover={
+        <>
+          {waitsForUsage(bot, task) ? (
+            <>
+              <IconButton title="Start anyway" icon="play.fill" size={24} disabled={offline} onClick={() => store.workStartAnyway(bot.id, task.id)} />
+              <IconButton title="Slow down near usage limit" icon="gearshape" size={24} onClick={openSettings} />
+            </>
+          ) : null}
+          {at > 0 ? <IconButton title="First" icon="arrow.up.to.line" size={24} disabled={offline} onClick={() => store.workFirst(bot.id, task.id)} /> : null}
+          <IconButton title="Drop" icon="xmark" size={24} disabled={offline} onClick={() => store.dropWork(bot.id, task.id)} />
+        </>
+      }
+    />
+  ))
+  return (
+    <>
+      {plain ? (
+        <VStack className="outlined-card">{threadRows}{boxRows}</VStack>
+      ) : (
+        <>
+          <WorkSection title="Threads" count={`${inUse} / ${atOnce ?? '∞'}`} shown={threads.length + box.length > 0}>
+            {threadRows}
+            {Array.from({ length: free }, (_, at) => <FreeRow key={`free-${at}`} />)}
+          </WorkSection>
+          <WorkSection title="Event box" count={String(box.length)} shown={box.length > 0}>{boxRows}</WorkSection>
+        </>
+      )}
+      <StopWorkDialog botId={bot.id} taskId={stopping} onClose={() => setStopping(null)} />
+      <CutInDialog bot={bot} task={cuttingIn} onClose={() => setCuttingIn(null)} />
+    </>
+  )
+}
+
+/** A titled card of rows, with `count` in quiet text after the title; nothing unless `shown`. */
+export function WorkSection({ title, count, shown, children }: { title: string; count?: string; shown: boolean; children: ReactNode }) {
+  const tr = useTr()
+  if (!shown) return null
+  return (
+    <section className="details-section">
+      <HStack gap={6} align="baseline">
+        <Text className="details-section-title">{tr(title)}</Text>
+        {count ? <Text size="callout" tone="secondary" tabular className="work-section-count">{count}</Text> : null}
+      </HStack>
+      <VStack className="outlined-card">{children}</VStack>
+    </section>
+  )
+}
+
+/** A thread not in use: the ceiling, made visible. */
+function FreeRow() {
+  const tr = useTr()
+  return (
+    <HStack gap={10} className="work-row free">
+      <WorkDot mark="waiting" />
+      <Text tone="tertiary">{tr('Free')}</Text>
+    </HStack>
+  )
+}
+
+/**
+ * One task: its mark (`RowMark`), its title with `line` beside it over where its thread works, and `time`.
+ * A task held near the usage limit reads its `line` (why it waits) whole: on its own line under the title, wrapping
+ * instead of ending in an ellipsis. `open` makes the row a button. `always` is an action that
+ * always shows (Cut in, Try again); `onHover` holds the icon actions, out of sight until the row is hovered or
+ * holds the focus.
+ */
+export function WorkRow({ task, number, line, time, open, always, onHover }: { task: WorkTask; number?: number; line: string; time?: ReactNode; open?: () => void; always?: ReactNode; onHover?: ReactNode }) {
+  const store = useStore()
+  const where = whereLine(task, store.hello?.home ?? '')
+  const Open = open ? 'button' : 'div'
+  const whole = heldForUsage(task)
+  return (
+    <HStack gap={4} className="work-row" data-work-status={task.status}>
+      <Open className="work-row-open" onClick={open}>
+        <RowMark task={task} number={number} />
+        <VStack as="span" gap={2} align="flex-start" grow shrink>
+          {/* The title and how it stands share the first line, a gap apart. */}
+          <HStack as="span" gap={8} className="work-row-title">
+            <HStack as="span" gap={5} className="work-row-name">
+              <SourceMark task={task} />
+              <Text tone="text" truncate>{task.title}</Text>
+            </HStack>
+            {whole ? null : <Text size="caption" tone={task.status === 'failed' || task.status === 'stopped' ? 'danger' : task.status === 'needsYou' ? 'attention' : 'secondary'} truncate className="work-row-line">{line}</Text>}
+          </HStack>
+          {whole ? <Text size="caption" tone="secondary" className="work-row-reason">{line}</Text> : null}
+          {where ? <span className="work-row-where" title={wherePath(task) ?? undefined}><WorkWhere where={where} /></span> : null}
+        </VStack>
+        {time}
+      </Open>
+      {always}
+      {onHover ? <HStack as="span" gap={2} className="work-row-actions">{onHover}</HStack> : null}
+    </HStack>
+  )
+}
+
+/** A row's mark: `number`, its place in line; else its thread's mark as its Threads row has it, but the amber orb,
+ * the phones' work mark, for one that needs you; the ring for one done and seen. */
+function RowMark({ task, number }: { task: WorkTask; number?: number }) {
+  if (number) return <Text size="callout" tone="tertiary" tabular className="work-row-number">{number}</Text>
+  // The bot's own list of its work: its threads' status always shows here (only the Threads list hides it).
+  const mark = threadMark({ task, shown: true })
+  if (mark === 'needsYou') return <WorkDot mark="attention" />
+  if (mark) return <ThreadStatusMark mark={mark} />
+  return <WorkDot mark="done" />
+}
+
+/** Before a task's title, where it came from: a routine's symbol, or the face of the bot that asked. Nothing for
+ * what the bot added itself, or a bot this computer doesn't have. */
+export function SourceMark({ task }: { task: WorkTask }) {
+  const tr = useTr()
+  const store = useStore()
+  if (task.source?.kind === 'routine') return <Icon name="clock.arrow.circlepath" size={11} color="var(--secondary)" title={tr('Routine')} className="work-row-source" />
+  const asking = task.source?.id ? store.bots.get(task.source.id) : undefined
+  return asking ? <span className="work-row-source" title={asking.name} aria-label={asking.name} role="img"><BotAvatar bot={asking} size={14} animated={false} /></span> : null
+}

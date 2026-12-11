@@ -1,0 +1,260 @@
+import { useContext, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { AgentIcon } from '../../components/AgentIcon'
+import { Button, DropdownMenu, IconButton, Spinner } from '../../components/Controls'
+import { Icon } from '../../components/Icon'
+import { AnchoredMenu, type MenuItem } from '../../components/Menu'
+import { HStack } from '../../components/Stack'
+import { Text } from '../../components/Text'
+import { useTr } from '../../lib/use-language'
+import { useStore } from '../../store/context'
+import { OpenExtensions } from '../NavRail'
+import { EffortTrack } from './EffortTrack'
+import { effortLevel, effortSelection, type ModelOption } from '@shared/agent-models'
+import type { ModelPick } from '@shared/models'
+import { CompactionMenu, CustomSizeDialog, type Compaction } from './CompactionMenu'
+import { modelChoices, type AgentModelsState } from './agent-models'
+import type { Seat } from './seats'
+import './model-picker.css'
+
+/** The model setting that is its effort (how hard it thinks), listed in the panel's own column. */
+const isEffort = (o: ModelOption) => /effort|reasoning|thinking/i.test(`${o.id} ${o.name}`)
+const shortcut = window.codync.platform === 'darwin' ? '⌘' : 'Ctrl+'
+
+/** The panel's first row, on a fallback or a pick of a thread's own: why it runs where it does, and the ways back
+ *  (Switch back, Follow the bot). Everything in it already in the app's language. */
+export interface PickerStatus {
+  /** It runs on a fallback whose head is back: the next message goes back to it. */
+  back: boolean
+  /** On a fallback: the chip carries the ↪ mark, which says `line` on hover. */
+  fallback: boolean
+  line: string
+  actions: { title: string; action: () => void }[]
+}
+
+/**
+ * The model chip and its panel, the one way every place picks what runs: a rail of the agents' logins (`loginSeats`);
+ * the agent's models under a search field (⌘1–9 picks one), with the effort as a slider and the model's other settings
+ * under them, then `children`; and a footer of speed (left), when the chat is summarized (middle) and how it is
+ * approved (right). Another model starts without settings.
+ * `trigger`: a quiet chip in a message box's row, or a full-width row in a settings card.
+ */
+export function ModelPicker({ backend, model, models, set, fast, seats, modes, compaction, status, trigger = 'chip', startOpen = false, children }: {
+  backend: string
+  model: ModelPick
+  models: AgentModelsState
+  set: (model: ModelPick) => void
+  /** Fast mode, where the agent has it and this chip may change it. */
+  fast?: { on: boolean; set: (on: boolean) => void } | null
+  /** What it may run on, the rail's. */
+  seats: Seat[]
+  /** How it is approved, as the footer's menu. */
+  modes?: { items: () => MenuItem[]; label: string; icon: string }
+  /** When the chat is summarized (the bot's `compaction`), as the footer's middle menu, where the agent has it. */
+  compaction?: Compaction | null
+  /** Why it runs where it does, on a fallback or a thread's own pick: the panel's first row, and the chip's marks. */
+  status?: PickerStatus | null
+  trigger?: 'chip' | 'row'
+  /** Opens on mount (a fallback just added). */
+  startOpen?: boolean
+  /** Under the model's settings: notes and fields of the place it's in (a custom command, why it rests). */
+  children?: ReactNode
+}) {
+  const tr = useTr()
+  const store = useStore()
+  const openExtensions = useContext(OpenExtensions)
+  const [open, setOpen] = useState(startOpen)
+  const [query, setQuery] = useState('')
+  /** The footer's Custom size, while its dialog is open. */
+  const [typing, setTyping] = useState<string | null>(null)
+  const anchor = useRef<HTMLButtonElement>(null)
+  const { value, options, modelOptions } = modelChoices(models.catalog, model.id, tr)
+  const chosen = (o: ModelOption) => model.options[o.id] ?? o.default ?? o.values[0]?.id
+  const effort = modelOptions.find(isEffort) ?? null
+  const rest = modelOptions.filter((o) => o !== effort)
+  const modelName = options.find((o) => o.id === value)?.label ?? value
+  const effortShown = effort ? effort.values[effortLevel(effort, model.options[effort.id])] : undefined
+  const effortName = effortShown?.name ?? null
+  const pick = (o: ModelOption, id: string) => set({ id: model.id, options: { ...model.options, [o.id]: id } })
+  const pickEffort = (o: ModelOption, id: string) => {
+    const level = effortSelection(o, id)
+    // Against what is saved, not what shows: the middle level shown by default can be saved, and the agent's own
+    // level clears a saved one the model no longer lists.
+    if (level === model.options[o.id]) return
+    const others = Object.fromEntries(Object.entries(model.options).filter(([key]) => key !== o.id))
+    set({ id: model.id, options: level === undefined ? others : { ...others, [o.id]: level } })
+  }
+  const choose = (id: string) => (id === value ? undefined : set({ id: id || null, options: {} }))
+  const close = () => {
+    setOpen(false)
+    setQuery('')
+  }
+  const typed = query.trim()
+  const found = options.filter((o) => o.label.toLowerCase().includes(typed.toLowerCase()))
+  // An agent that lists no models of its own runs one named by its ID: what is typed is offered as one.
+  const listed = (models.catalog?.models.length ?? 0) > 0
+  const custom = typed && !options.some((o) => o.id === typed || o.label === typed) ? typed : null
+  const jump = (e: KeyboardEvent) => {
+    const at = (e.metaKey || e.ctrlKey) && /^[1-9]$/.test(e.key) ? found[Number(e.key) - 1] : undefined
+    if (!at) return
+    e.preventDefault()
+    choose(at.id)
+  }
+  const check = <Icon name="checkmark" size={10} weight="semibold" color="var(--text)" />
+  const onSeat = seats.find((s) => s.on)
+  const seatName = onSeat?.name ?? store.backendName(backend)
+  // The rail's `+` adds a login profile of an agent that has them, else another agent.
+  const adds = store.hello?.backends.find((b) => b.id === backend)?.loginProfiles ? 'login' : 'agent'
+  const running = [modelName, effortName].filter(Boolean).join(' · ')
+  // The chip names a login beside the agent's default one too: what runs is that login's.
+  const chipText = [onSeat?.login, running].filter(Boolean).join(' · ')
+  const toggle = () => (open ? close() : setOpen(true))
+  return (
+    <>
+      {trigger === 'chip' ? (
+        <button ref={anchor} className="thread-option" title={tr('Model')} aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
+          <AgentIcon registry={store.agentRegistry(backend)} size={12} />
+          {status?.fallback ? <span className="model-picker-mark fade-in"><Icon name="arrow.turn.down.right" size={9} color="var(--secondary)" title={status.line} /></span> : null}
+          <Text size="caption" tone="secondary" truncate>{chipText}</Text>
+          {status?.back ? <span className="model-picker-back fade-in" role="img" aria-label={tr('Recovered')} title={status.line} /> : null}
+          <Icon name="chevron.down" size={8} color="var(--tertiary)" />
+        </button>
+      ) : (
+        <button ref={anchor} className="model-picker-field" title={`${seatName} · ${running}`} aria-label={tr('Model')} aria-haspopup="dialog" aria-expanded={open} onClick={toggle}>
+          <AgentIcon registry={store.agentRegistry(backend)} size={14} />
+          <Text tone="text" truncate>{seatName}</Text>
+          <Text tone="secondary" truncate grow>{running}</Text>
+          {fast?.on ? <Icon name="bolt" size={11} title={tr('Fast mode')} /> : null}
+          <Icon name="chevron.down" size={10} color="var(--tertiary)" />
+        </button>
+      )}
+      <AnchoredMenu open={open} onClose={close} anchor={anchor} width={380} className="model-picker">
+        {status ? (
+          <div className="model-picker-status">
+            <HStack gap={8} align="flex-start">
+              <Icon name={status.back ? 'arrow.uturn.backward' : 'arrow.turn.down.right'} size={11} color="var(--secondary)" />
+              <Text size="caption" tone="secondary" grow>{status.line}</Text>
+            </HStack>
+            {status.actions.length ? (
+              <HStack gap={6} wrap>
+                {status.actions.map((a) => <Button key={a.title} kind="secondary" onClick={() => { close(); a.action() }}>{a.title}</Button>)}
+              </HStack>
+            ) : null}
+          </div>
+        ) : null}
+        <div className="model-picker-columns" onKeyDown={jump}>
+          <div className="model-picker-rail" role="toolbar" aria-label={tr('Agent')}>
+            {seats.map((s) => (
+              <button key={s.key} className={`model-picker-agent${s.note ? ' resting' : ''}`} title={s.note ? `${s.name} · ${s.note}` : s.name} aria-label={s.name} aria-pressed={s.on} onClick={() => (s.on ? undefined : s.pick())}>
+                <AgentIcon registry={store.agentRegistry(s.backend)} size={18} />
+                {s.badge ? <span className="model-picker-badge">{s.badge}</span> : null}
+              </button>
+            ))}
+            {/* Another agent or login is added (installed, signed in) in Extensions, then shows here. */}
+            {openExtensions ? (
+              <button className="model-picker-agent model-picker-add" title={tr(adds === 'login' ? 'Add login profile' : 'Add agent')} aria-label={tr(adds === 'login' ? 'Add login profile' : 'Add agent')}
+                onClick={() => { close(); openExtensions(store.computer.id, adds === 'login' ? { section: 'logins', agent: backend } : { section: 'agents' }) }}>
+                <Icon name="plus" size={13} color="var(--secondary)" />
+              </button>
+            ) : null}
+          </div>
+          <div className="model-picker-models">
+            <label className="model-picker-search">
+              <Icon name="magnifyingglass" size={12} color="var(--tertiary)" />
+              <input autoFocus value={query} placeholder={tr('Search models')} aria-label={tr('Search models')} onChange={(e) => setQuery(e.target.value)} />
+              {/* The agent's models are still coming from the computer; or asked for again. */}
+              {models.loading ? <Spinner size={12} /> : <IconButton title={models.failure ? 'Retry model list' : 'Refresh model list'} icon="arrow.clockwise" size={20} onClick={models.reload} />}
+            </label>
+            <div className="model-picker-list" role="listbox" aria-label={tr('Model')}>
+              {found.map((o, i) => (
+                <button key={o.id} role="option" aria-selected={o.id === value} className="model-picker-row" onClick={() => choose(o.id)}>
+                  <AgentIcon registry={store.agentRegistry(backend)} size={14} />
+                  <Text size="callout" tone="text" truncate>{o.label}</Text>
+                  {o.id === value ? check : null}
+                  <span className="model-picker-space" />
+                  {i < 9 ? <kbd className="model-picker-kbd">{shortcut}{i + 1}</kbd> : null}
+                </button>
+              ))}
+              {custom ? (
+                <button role="option" aria-selected={false} className="model-picker-row" onClick={() => { choose(custom); setQuery('') }}>
+                  <Icon name="plus" size={11} color="var(--secondary)" />
+                  <Text size="callout" tone="text" truncate>{custom}</Text>
+                  <span className="model-picker-space" />
+                  <Text size="caption" tone="tertiary">{tr('Model ID')}</Text>
+                </button>
+              ) : null}
+              {models.loading || (found.length && listed) || custom ? null : (
+                <Text as="div" size="caption" tone="tertiary" className="model-picker-empty">
+                  {models.failure ?? (listed ? tr('No results') : tr("This agent doesn't advertise a model list. Leave Default or enter a model ID."))}
+                </Text>
+              )}
+            </div>
+            {/* Under the models, the effort: its name and level over a track of steps whose knob slides, the steps up
+                to it filled with a fine dot grid; then the model's other settings, each its name and a menu of values. */}
+            {effort && effort.values.length > 1 ? (
+              <div className="model-picker-effort">
+                <div className="model-picker-effort-head">
+                  <Text size="caption" tone="secondary">{effort.name}</Text>
+                  <Text size="caption" tone="text" weight="medium">{effortName}</Text>
+                </div>
+                <EffortTrack option={effort} chosen={effortShown?.id} onPick={(id) => pickEffort(effort, id)} />
+              </div>
+            ) : null}
+            {rest.map((o) => (
+              <DropdownMenu
+                key={o.id}
+                title={o.name}
+                className="model-picker-setting"
+                items={() => o.values.map((v) => ({ title: v.name, verbatim: true, selected: v.id === chosen(o), action: () => pick(o, v.id) }))}
+              >
+                <Text size="caption" tone="secondary" grow truncate>{o.name}</Text>
+                <Text size="caption" tone="text" truncate>{o.values.find((v) => v.id === chosen(o))?.name ?? ''}</Text>
+                <Icon name="chevron.up.chevron.down" size={9} color="var(--tertiary)" />
+              </DropdownMenu>
+            ))}
+            {children ? <div className="model-picker-extra">{children}</div> : null}
+          </div>
+        </div>
+        {fast || modes || compaction ? (
+          <div className="model-picker-footer">
+            {fast ? (
+              <div className="model-picker-speed" role="radiogroup" aria-label={tr('Fast mode')}>
+                <button role="radio" aria-checked={!fast.on} onClick={() => fast.set(false)}>{tr('Standard')}</button>
+                <button role="radio" aria-checked={fast.on} onClick={() => fast.set(true)}>
+                  <Icon name="bolt" size={10} />
+                  {tr('Fast')}
+                </button>
+              </div>
+            ) : null}
+            {compaction ? (
+              <CompactionMenu {...compaction} className="model-picker-footer-menu model-picker-compaction"
+                onCustom={(text) => { close(); setTyping(text) }}>
+                {(value) => <FooterChip icon="arrow.down.right.and.arrow.up.left" label={value} />}
+              </CompactionMenu>
+            ) : null}
+            {/* The label alone can give way on a narrow footer: the tooltip names the whole mode. */}
+            {modes ? (
+              <DropdownMenu items={modes.items} title={`${tr('Permissions')}: ${modes.label}`} className="model-picker-footer-menu model-picker-permissions">
+                <FooterChip icon={modes.icon} label={modes.label} />
+              </DropdownMenu>
+            ) : null}
+          </div>
+        ) : null}
+      </AnchoredMenu>
+      {/* Outside the panel, which closes first: a dialog would sit under it. */}
+      {compaction?.sizes ? (
+        <CustomSizeDialog text={typing} sizes={compaction.sizes} onText={setTyping} onClose={() => setTyping(null)} onSave={compaction.pick} />
+      ) : null}
+    </>
+  )
+}
+
+/** A footer menu's button: its icon, its value, and a chevron for the menu opening upward. */
+function FooterChip({ icon, label }: { icon: string; label: string }) {
+  return (
+    <>
+      <Icon name={icon} size={11} />
+      <Text size="caption" tone="secondary" truncate>{label}</Text>
+      <Icon name="chevron.up" size={8} color="var(--tertiary)" />
+    </>
+  )
+}

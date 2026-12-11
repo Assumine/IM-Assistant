@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>登录 Codync</title>
+    <style>
+      :root {
+        --background: #f3f3f2;
+        --panel: #ffffff;
+        --text: #17181a;
+        --secondary: #65676a;
+        --tertiary: #929396;
+        --line: rgba(23, 24, 26, 0.12);
+        --field: #f6f6f5;
+        --accent: #17181a;
+        --on-accent: #ffffff;
+        --danger: #c93732;
+        --danger-fill: rgba(201, 55, 50, 0.09);
+        color-scheme: light dark;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --background: #111111;
+          --panel: #1b1b1b;
+          --text: #eeeeee;
+          --secondary: #b7b7b7;
+          --tertiary: #858585;
+          --line: rgba(255, 255, 255, 0.13);
+          --field: #232323;
+          --accent: #eeeeee;
+          --on-accent: #17181a;
+          --danger: #ff817b;
+          --danger-fill: rgba(255, 92, 84, 0.12);
+        }
+      }
+      * { box-sizing: border-box; }
+      html, body { min-height: 100%; }
+      body {
+        margin: 0;
+        min-height: 100vh;
+        display: grid;
+        place-items: center;
+        padding: 28px;
+        background: var(--background);
+        color: var(--text);
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .card {
+        width: 100%;
+        max-width: 420px;
+        padding: 34px;
+        border: 1px solid var(--line);
+        border-radius: 26px;
+        background: var(--panel);
+        box-shadow: 0 18px 60px rgba(0, 0, 0, 0.08);
+      }
+      .brand {
+        display: flex;
+        align-items: center;
+        gap: 12px;
+        margin-bottom: 34px;
+      }
+      .mark { width: 36px; height: 36px; flex: none; }
+      .brand-name { font-size: 17px; font-weight: 700; letter-spacing: -0.02em; }
+      h1 {
+        margin: 0 0 9px;
+        font-size: 27px;
+        line-height: 1.2;
+        letter-spacing: -0.035em;
+      }
+      .intro {
+        margin: 0 0 26px;
+        color: var(--secondary);
+        font-size: 14px;
+        line-height: 1.65;
+      }
+      .field { display: block; margin-top: 16px; }
+      .label {
+        display: block;
+        margin: 0 0 7px 2px;
+        color: var(--secondary);
+        font-size: 12px;
+        font-weight: 600;
+      }
+      input {
+        display: block;
+        width: 100%;
+        height: 46px;
+        padding: 0 14px;
+        border: 1px solid transparent;
+        border-radius: 13px;
+        outline: none;
+        background: var(--field);
+        color: var(--text);
+        font: inherit;
+        font-size: 16px;
+        transition: border-color 120ms ease, background 120ms ease;
+      }
+      input:focus { border-color: var(--text); }
+      .error {
+        display: none;
+        margin-top: 14px;
+        padding: 10px 12px;
+        border-radius: 11px;
+        background: var(--danger-fill);
+        color: var(--danger);
+        font-size: 13px;
+        line-height: 1.45;
+      }
+      .error.shown { display: block; }
+      button {
+        width: 100%;
+        height: 47px;
+        margin-top: 22px;
+        border: 0;
+        border-radius: 14px;
+        background: var(--accent);
+        color: var(--on-accent);
+        font: inherit;
+        font-size: 15px;
+        font-weight: 650;
+        cursor: pointer;
+      }
+      button:active { transform: scale(0.985); }
+      .note {
+        margin: 18px 0 0;
+        color: var(--tertiary);
+        font-size: 12px;
+        line-height: 1.55;
+        text-align: center;
+      }
+      .footer {
+        display: flex;
+        justify-content: center;
+        gap: 16px;
+        margin-top: 24px;
+        color: var(--tertiary);
+        font-size: 11px;
+      }
+      .footer a { color: inherit; text-decoration: none; }
+      .footer a:hover { text-decoration: underline; }
+      @media (max-width: 560px) {
+        body { display: block; padding: 0; background: var(--panel); }
+        .card {
+          max-width: none;
+          min-height: 100vh;
+          padding: 34px 24px 24px;
+          border: 0;
+          border-radius: 0;
+          box-shadow: none;
+        }
+        .brand { margin-bottom: 48px; }
+        h1 { font-size: 30px; }
+        .footer { margin-top: 30px; }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        input, button { transition: none; }
+      }
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 40 40" aria-hidden="true">
+          <circle cx="8" cy="8" r="3" fill="#32a852"/><circle cx="20" cy="8" r="3" fill="#8c8d8f"/><circle cx="32" cy="8" r="3" fill="#e0563a"/>
+          <circle cx="8" cy="20" r="3" fill="#8c8d8f"/><circle cx="20" cy="20" r="3" fill="#32a852"/><circle cx="32" cy="20" r="3" fill="#8c8d8f"/>
+          <circle cx="8" cy="32" r="3" fill="#e0563a"/><circle cx="20" cy="32" r="3" fill="#8c8d8f"/><circle cx="32" cy="32" r="3" fill="#e0563a"/>
+        </svg>
+        <span class="brand-name">Codync</span>
+      </div>
+
+      <h1>登录到本机工作台</h1>
+      <p class="intro">使用这台电脑部署 Codync 时生成的访问凭据。登录后会直接进入你的 Bot、Threads 和工作流。</p>
+
+      <form method="post" action="/login" autocomplete="on">
+        <label class="field">
+          <span class="label">用户名</span>
+          <input name="username" type="text" value="codync" autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="200" required />
+        </label>
+        <label class="field">
+          <span class="label">密码</span>
+          <input id="password" name="password" type="password" autocomplete="current-password" maxlength="1000" required />
+        </label>
+        <div id="error" class="error" role="alert" aria-live="polite"></div>
+        <button type="submit">登录</button>
+      </form>
+
+      <p class="note">登录状态仅保存在此设备的 HttpOnly Cookie 中，30 天后需要重新登录。</p>
+      <div class="footer"><span>受本机访问凭据保护</span><a href="/health">服务状态</a></div>
+    </main>
+
+    <script>
+      (function () {
+        var params = new URLSearchParams(window.location.search)
+        var error = document.getElementById('error')
+        var message = ''
+        if (params.get('error')) message = '用户名或密码错误，请重新输入。'
+        else if (params.get('expired')) message = '登录状态已过期，请重新登录。'
+        else if (params.get('logged_out')) message = '你已安全退出登录。'
+        if (message) {
+          error.textContent = message
+          error.className = 'error shown'
+        }
+      })()
+    </script>
+  </body>
+</html>

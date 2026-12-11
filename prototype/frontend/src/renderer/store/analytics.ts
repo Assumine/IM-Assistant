@@ -1,0 +1,33 @@
+import { useEffect } from 'react'
+import type { Link, Screen } from '@shared/analytics'
+import { AnalyticsQueue } from '../lib/analytics-queue'
+
+/** This window's app-level analytics; `AppModel` connects it to this computer's host once it answers. */
+export const analytics = new AnalyticsQueue()
+
+/** A screen, sheet or tab is shown: once when it appears, and again when `key` changes. */
+export function useScreenViewed(screen: Screen | null, key: unknown = null) {
+  useEffect(() => {
+    if (screen) analytics.track({ event: 'screen_viewed', screen })
+  }, [screen, key])
+}
+
+let headingMarkReported = false
+
+/** `threads_heading_mark`, once per app session: a folded Threads heading shows coral (`coral`: from whose thread, and
+ * whether its computer shows bot threads' status; null while none does). */
+export function useHeadingMarkReported(coral: { source: 'user' | 'bot'; botStatus: boolean } | null) {
+  const source = coral?.source
+  const botStatus = coral?.botStatus
+  useEffect(() => {
+    if (headingMarkReported || source === undefined || botStatus === undefined) return
+    headingMarkReported = true
+    analytics.track({ event: 'threads_heading_mark', source, bot_status: botStatus })
+  }, [source, botStatus])
+}
+
+/** Opens an outbound link in the browser, counted by what it leads to. */
+export function openLink(url: string, link: Link) {
+  analytics.track({ event: 'link_opened', link })
+  window.codync.app.openExternal(url)
+}

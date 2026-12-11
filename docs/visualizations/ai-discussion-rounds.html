@@ -1,0 +1,221 @@
+<section id="ai-discussion-rounds" aria-labelledby="ai-discussion-topic">
+  <h2 id="ai-discussion-topic">PC 离线时，任务怎么处理？</h2>
+  <ol class="discussion-path text-small" aria-label="讨论进度"></ol>
+  <div class="discussion-current" aria-live="polite" aria-atomic="true">
+    <h3></h3>
+    <ul></ul>
+  </div>
+  <div class="viz-controls" aria-label="下一步">
+    <button type="button" class="btn" data-action="review">发起互评</button>
+    <button type="button" class="btn" data-action="ask">追问 AI 乙</button>
+    <button type="button" class="btn" data-action="revise">补充情况</button>
+    <button type="button" class="btn" data-action="poll">开启投票</button>
+    <button type="button" class="btn" data-action="close">采纳方案 A</button>
+  </div>
+</section>
+
+<style>
+  #ai-discussion-rounds {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.8);
+    min-width: 0;
+  }
+  #ai-discussion-rounds .discussion-path {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: calc(var(--font-size-base) * 0.38);
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    color: var(--muted-foreground);
+  }
+  #ai-discussion-rounds .discussion-path li:not(:first-child)::before {
+    content: "›";
+    margin-inline-end: calc(var(--font-size-base) * 0.38);
+    color: var(--muted-foreground);
+  }
+  #ai-discussion-rounds .discussion-path [aria-current] {
+    color: var(--foreground);
+    font-weight: 500;
+  }
+  #ai-discussion-rounds .discussion-current ul {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.5);
+    margin: 0;
+    padding: calc(var(--font-size-base) * 0.65) 0 0;
+    list-style: none;
+  }
+  #ai-discussion-rounds .discussion-current li {
+    display: grid;
+    grid-template-columns: minmax(0, 8em) minmax(0, 1fr);
+    gap: calc(var(--font-size-base) * 0.35);
+  }
+  #ai-discussion-rounds .discussion-current li > span:first-child {
+    font-weight: 500;
+  }
+  @media (max-width: 390px) {
+    #ai-discussion-rounds .discussion-current li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: calc(var(--font-size-base) * 0.1);
+    }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('ai-discussion-rounds');
+  const path = root.querySelector('.discussion-path');
+  const heading = root.querySelector('.discussion-current h3');
+  const messages = root.querySelector('.discussion-current ul');
+  const controls = [...root.querySelectorAll('button[data-action]')];
+
+  const stages = {
+    start: {
+      label: '独立发言',
+      title: '3 位已回应 · 2 条意见',
+      rows: [
+        ['AI 甲 · 方案 A', '排队等原机上线，继续处理。'],
+        ['AI 乙 · 方案 B', '存在另一个已授权的节点时，可以改派。'],
+        ['AI 丙', '本轮略过。']
+      ]
+    },
+    review: {
+      label: '互评',
+      title: '回应各自引用的原消息',
+      rows: [
+        ['AI 甲 → 方案 B', '有条件支持。替代节点要有同一版本的输入。'],
+        ['AI 乙 → 方案 A', '可用。建议加一个等待到期提醒。'],
+        ['AI 丙 → 方案 B', '需要补充。改派前要确认目标节点的权限。']
+      ]
+    },
+    ask: {
+      label: '定向追问',
+      title: '只有被点名的成员回应',
+      rows: [
+        ['你 → AI 乙', '改派前怎么确认输入是同一版？'],
+        ['AI 乙', '对比任务记录里的文件摘要。校验失败时等原机上线。']
+      ]
+    },
+    revise: {
+      label: '补充情况',
+      title: '按你的新条件开一轮',
+      rows: [
+        ['你', '补充一下，这批输入只允许留在原机。'],
+        ['AI 甲 · 方案 A v2', '等原机上线，加一个等待到期提醒。'],
+        ['AI 乙 · 方案 B v2', '只改派独立的准备步骤，读文件的部分仍等原机。'],
+        ['AI 丙', '本轮略过。']
+      ]
+    },
+    poll: {
+      label: '投票',
+      title: '3 位已投 · A 1 票 · B 1 票 · 弃权 1 票',
+      rows: [
+        ['AI 甲', '方案 A · 恢复流程简单。'],
+        ['AI 乙', '方案 B · 授权节点在线可以少等一会。'],
+        ['AI 丙', '弃权 · 需要先知道文件能否换机读取。']
+      ]
+    },
+    close: {
+      label: '你的决定',
+      title: '讨论收尾',
+      rows: [['你', '先采用方案 A。']]
+    }
+  };
+
+  const revisedStages = {
+    review: {
+      ...stages.review,
+      rows: [
+        ['AI 甲 → 方案 B v2', '可用。可以先准备参数，读文件仍在原机。'],
+        ['AI 乙 → 方案 A v2', '可用。这个任务的等待成本可以接受。'],
+        ['AI 丙 → 方案 A v2', '支持。输入文件始终留在原机。']
+      ]
+    },
+    ask: {
+      ...stages.ask,
+      rows: [
+        ['你 → AI 乙', '准备步骤需要访问原文件吗？'],
+        ['AI 乙', '可以先核对任务参数。读取文件仍由原机执行。']
+      ]
+    },
+    poll: {
+      ...stages.poll,
+      title: 'v2 · 3 位已投 · A 2 票 · B 1 票',
+      rows: [
+        ['AI 甲', '方案 A v2 · 原机承担完整任务。'],
+        ['AI 乙', '方案 B v2 · 可以先准备参数。'],
+        ['AI 丙', '方案 A v2 · 满足文件归属条件。']
+      ]
+    }
+  };
+
+  let history = ['start'];
+
+  function actionAvailable(action) {
+    const revisionIndex = history.indexOf('revise');
+    const inRevision = history.slice(Math.max(0, revisionIndex));
+    if (history.includes('close') || inRevision.includes(action)) return false;
+    if (action === 'review' && inRevision.includes('poll')) return false;
+    return true;
+  }
+
+  function render() {
+    const current = history.at(-1);
+    const revised = history.includes('revise');
+    const stage = (revised && revisedStages[current]) || stages[current];
+    const items = history.map((key, index) => {
+      const item = document.createElement('li');
+      item.textContent = stages[key].label;
+      if (index === history.length - 1) item.setAttribute('aria-current', 'step');
+      return item;
+    });
+    path.replaceChildren(...items);
+    heading.textContent = stage.title;
+    messages.replaceChildren(...stage.rows.map(([speaker, text]) => {
+      const item = document.createElement('li');
+      const author = document.createElement('span');
+      const body = document.createElement('span');
+      author.textContent = speaker;
+      body.textContent = text;
+      item.append(author, body);
+      return item;
+    }));
+    for (const button of controls) button.disabled = !actionAvailable(button.dataset.action);
+  }
+
+  function restore(state) {
+    const actions = state?.privateContent?.actions;
+    if (!Array.isArray(actions) || actions.length > 8) return;
+    history = ['start'];
+    for (const action of actions) {
+      if (Object.hasOwn(stages, action) && action !== 'start' && actionAvailable(action)) {
+        history.push(action);
+      }
+    }
+  }
+
+  restore(window.openai?.widgetState);
+  render();
+
+  window.addEventListener('openai:set_globals', event => {
+    restore(event.detail?.globals?.widgetState);
+    render();
+  });
+
+  for (const button of controls) {
+    button.addEventListener('click', () => {
+      const action = button.dataset.action;
+      if (!actionAvailable(action)) return;
+      history.push(action);
+      render();
+      if (window.openai?.setWidgetState) {
+        window.openai.setWidgetState({
+          modelContent: { phase: stages[action].label, proposalVersion: history.includes('revise') ? 2 : 1 },
+          privateContent: { actions: history.slice(1) }
+        }).catch(() => {});
+      }
+    });
+  }
+})();
+</script>

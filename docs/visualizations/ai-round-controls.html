@@ -1,0 +1,137 @@
+<section id="ai-round-controls" aria-labelledby="round-topic">
+  <h2 id="round-topic">工作 PC 离线，手机发来的任务怎么处理？</h2>
+  <div class="round-preview" aria-live="polite" aria-atomic="true">
+    <h3></h3>
+    <div class="round-source text-small text-muted"></div>
+    <ol></ol>
+  </div>
+  <div class="viz-controls" role="group" aria-label="开启下一轮">
+    <button type="button" class="btn btn-primary" data-mode="discuss">继续讨论</button>
+    <button type="button" class="btn" data-mode="explore">重新探索</button>
+    <button type="button" class="btn" data-mode="draft">画草图</button>
+    <button type="button" class="btn" data-mode="poll">开投票</button>
+  </div>
+  <label class="form-label">
+    <span>引用消息</span>
+    <select class="form-select"></select>
+  </label>
+</section>
+
+<style>
+  #ai-round-controls {
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.75);
+  }
+  #ai-round-controls .round-preview ol {
+    padding: 0;
+    margin: calc(var(--font-size-base) * 0.6) 0 0;
+    list-style: none;
+    display: grid;
+    gap: calc(var(--font-size-base) * 0.4);
+  }
+  #ai-round-controls .round-preview li {
+    display: grid;
+    grid-template-columns: minmax(0, 6em) minmax(0, 1fr);
+    gap: calc(var(--font-size-base) * 0.5);
+  }
+  #ai-round-controls .round-preview li > :first-child {
+    font-weight: 500;
+  }
+  #ai-round-controls .form-label {
+    justify-self: start;
+    max-width: 100%;
+  }
+  @media (max-width: 390px) {
+    #ai-round-controls .round-preview li {
+      grid-template-columns: minmax(0, 1fr);
+      gap: calc(var(--font-size-base) * 0.1);
+    }
+  }
+</style>
+
+<script>
+(() => {
+  const root = document.getElementById('ai-round-controls');
+  const heading = root.querySelector('h3');
+  const summary = root.querySelector('.round-source');
+  const transcript = root.querySelector('ol');
+  const source = root.querySelector('select');
+  const views = {
+    discuss: {
+      title: '需求完善',
+      rows: [
+        ['AI 甲', '排队等原机，上线后领取。'],
+        ['AI 乙 → 甲', '如果机器一直不上线，给任务设一个等待截止时间。'],
+        ['AI 丙 → 乙', '略过。']
+      ]
+    },
+    explore: {
+      title: '思维探索',
+      rows: [['AI 甲', '优先做原机上线后的恢复。'], ['AI 乙', '探索可迁移任务的改派。']]
+    },
+    draft: {
+      title: '草图设计',
+      rows: [['AI 甲', '把等待和恢复状态放在聊天任务卡中。'], ['AI 乙', '集中显示在 PC 的待处理任务列表中。']]
+    },
+    poll: {
+      title: '投票',
+      rows: [['AI 甲', '原机排队。'], ['AI 乙', '有条件改派。'], ['AI 丙', '弃权。']]
+    }
+  };
+
+  let rounds = [{ id: 1, mode: 'discuss', reference: '原始提问' }];
+
+  function label(round) {
+    return `第 ${round.id} 轮 · ${views[round.mode].title}`;
+  }
+
+  function render() {
+    const current = rounds.at(-1);
+    heading.textContent = label(current);
+    summary.textContent = `引用 ${current.reference} · 已结束，等待你开启下一轮`;
+    transcript.replaceChildren(...views[current.mode].rows.map(([speaker, message]) => {
+      const row = document.createElement('li');
+      const name = document.createElement('span');
+      const detail = document.createElement('span');
+      name.textContent = speaker;
+      detail.textContent = message;
+      row.append(name, detail);
+      return row;
+    }));
+    source.replaceChildren(new Option('原始提问', '原始提问'), ...rounds.map(round => {
+      const name = label(round);
+      return new Option(name, name);
+    }));
+    source.value = label(current);
+  }
+
+  function restore(state) {
+    const saved = state?.privateContent?.rounds;
+    if (!Array.isArray(saved) || !saved.length || saved.length > 30) return;
+    if (saved.every(round => round && Number.isSafeInteger(round.id) && Object.hasOwn(views, round.mode) && typeof round.reference === 'string' && round.reference.length < 80)) {
+      rounds = saved;
+    }
+  }
+
+  restore(window.openai?.widgetState);
+  render();
+  window.addEventListener('openai:set_globals', event => {
+    restore(event.detail?.globals?.widgetState);
+    render();
+  });
+
+  for (const button of root.querySelectorAll('button[data-mode]')) {
+    button.addEventListener('click', () => {
+      const round = { id: rounds.at(-1).id + 1, mode: button.dataset.mode, reference: source.value };
+      rounds.push(round);
+      render();
+      if (window.openai?.setWidgetState) {
+        window.openai.setWidgetState({
+          modelContent: { currentRound: label(round), reference: round.reference },
+          privateContent: { rounds: rounds.slice(-30) }
+        }).catch(() => {});
+      }
+    });
+  }
+})();
+</script>

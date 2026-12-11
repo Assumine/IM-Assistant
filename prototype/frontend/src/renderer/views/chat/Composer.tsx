@@ -1,0 +1,379 @@
+import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { artifactDraftKey, artifactQuote, type Artifact } from '@shared/artifacts'
+import { isGroup, isWorkingIn, type Bot, type ReplyQuote } from '@shared/models'
+import { BotAvatar } from '../../components/Avatar'
+import { Icon } from '../../components/Icon'
+import { IconButton } from '../../components/Controls'
+import { RecordingPill } from '../../components/RecordingPill'
+import { Sheet, usePresence } from '../../components/Overlay'
+import { VoiceChatSettingsView } from '../settings/VoiceChatSettingsView'
+import { HStack, VStack } from '../../components/Stack'
+import { useModel } from '../../lib/observable'
+import type { OutgoingFile } from '../../store/outgoing-files'
+import { prefs, usePref } from '../../lib/prefs'
+import { useTr } from '../../lib/use-language'
+import { useStore } from '../../store/context'
+import { pluginsFor } from '../marketplace/plugins'
+import { analytics } from '../../store/analytics'
+import { ComposerField } from './ComposerField'
+import { replaceOffsets } from './chip-editor'
+import { CommandMenu, MentionMenu, useComposerMenu } from './ComposerMenu'
+import { ComposerAttachment } from './ComposerAttachment'
+import { useComposerFiles } from './use-composer-files'
+import { QuoteRow } from './ChatRows'
+import { useDictation } from './dictation-platform'
+import { DictationEngineMenu } from './DictationEngineMenu'
+import { mentionedMembers, mentionSuggestions, mentionsEveryone, returnMentions, withMention } from './mentions'
+import { builtInCommand, chipSkills, matching, offeredAt, returnRuns, slashCommands, type SlashCommand } from './slash-commands'
+import { removedChip, skillInsert, slashTrigger, type Caret } from './skill-chips'
+import { useSubmitAfterRender, useVoiceShortcut } from './voice-shortcut-keys'
+
+type Trailing = 'interrupt' | 'stop' | 'call' | 'send'
+
+/** Where the box writes in place of the bot's chat: one of the bot's threads, or the one its first message starts. */
+export interface ThreadBox {
+  /** The draft's key: the bot's id first, so the draft goes with the bot (`removeBot`). */
+  draftKey: string
+  placeholder: string
+  /** A turn runs there: the empty box stops it (`stop`). */
+  working: boolean
+  /** It takes files with a message too, as the chat does (a thread's first one too, where the host can). */
+  files?: boolean
+  /** The key its files not sent yet are kept by beyond the box: a new thread's box is mounted again as its bot changes. */
+  keepFiles?: string
+  /** A promise makes the box wait, and keep the words when it fails. */
+  send: (text: string, files: OutgoingFile[]) => void | Promise<unknown>
+  stop?: () => void
+  /** What the thread runs on, as chips in the box's row (the bot's chat shows its own). */
+  controls?: ReactNode
+}
+
+/**
+ * The message box under a chat: send, or stop while the bot (or the group) is working there. A leading `/` lists
+ * the commands (a group's are its bots'), a `/` later in the text the skills, and a picked skill shows as a chip; in a group, typing `@` lists its bots. While `reply` is set, the
+ * message it quotes sits at the top of the box and goes out with the next send. Under an artifact, `about` is the
+ * artifact: the box keeps a draft of its own, and every message replies to the artifact's card. For a `thread` it is
+ * the same box, writing there: text, dictation and files where the thread takes them, without what only the chat takes
+ * (replies, calls, Fast).
+ */
+export function Composer({ botId, reply = null, about = null, thread = null, cancelReply, onCall, onInterrupt }: {
+  botId: string
+  reply?: ReplyQuote | null
+  about?: Artifact | null
+  thread?: ThreadBox | null
+  cancelReply?: () => void
+  /** Starts a voice call; while the box is empty it takes the send button's place. */
+  onCall?: (() => void) | null
+  /** Interrupts the bot while it is speaking in a voice call. */
+  onInterrupt?: (() => void) | null
+}) {
+  const store = useStore()
+  // Remount transient editor state (selection, attachments, IME) when its destination changes.
+  return <DestinationComposer key={JSON.stringify([store.contextId, store.computer.id, botId, about?.id, thread?.draftKey])}
+    botId={botId} reply={reply} about={about} thread={thread} cancelReply={cancelReply} onCall={onCall} onInterrupt={onInterrupt} />
+}
+
+function DestinationComposer({ botId, reply, about, thread, cancelReply, onCall, onInterrupt }: {
+  botId: string; reply: ReplyQuote | null; about: Artifact | null; thread: ThreadBox | null; cancelReply?: () => void; onCall?: (() => void) | null; onInterrupt?: (() => void) | null
+}) {
+  const store = useStore()
+  const tr = useTr()
+  const plugins = useModel(pluginsFor(store))
+  const bot = store.bots.get(botId) ?? null
+  const drafts = store.composerDrafts
+  const draftKey = thread?.draftKey ?? (about ? artifactDraftKey(about) : botId)
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(draftKey))
+  const setDraft = (text: string) => drafts.set(draftKey, text)
+  const [voiceSettings, setVoiceSettings] = useState(false)
+  const dictation = useDictation((change) => drafts.set(draftKey, change(drafts.get(draftKey))), () => setVoiceSettings(true))
+  const field = useRef<HTMLDivElement>(null)
+  /** Where the caret is in the draft; null while the box isn't focused (a query then ends the draft). */
+  const [caret, setCaret] = useState<Caret | null>(null)
+  /** Text pasted into this draft since the last send. */
+  const pasted = useRef<string[]>([])
+  const working = thread ? thread.working : !!bot && isWorkingIn(bot, botId)
+  // A thread says itself whether it takes files: one about to start may have no bot yet.
+  const canAttach = thread ? !!thread.files : !!bot
+  const attach = useComposerFiles(canAttach, thread?.keepFiles)
+  const files = attach.files
+  const empty = !draft.trim() && !files.length
+  // A thread's first message waits for the computer's answer (`ThreadBox.send`).
+  const [starting, setStarting] = useState(false)
+  const canSend = !empty && !starting && (store.connection.kind === 'online' || (!thread && store.canQueue && !files.length))
+
+  const members = bot && isGroup(bot) ? store.members(bot) : []
+  const [discussionGroups, setDiscussionGroups] = usePref(prefs.discussionGroups)
+  const [recipientGroups, setRecipientGroups] = usePref(prefs.composerRecipients)
+  const discussion = !!bot && isGroup(bot) && discussionGroups.includes(botId)
+  const retainedRecipients = bot && isGroup(bot) && !thread
+    ? members.filter((member) => (recipientGroups[botId] ?? []).includes(member.id))
+    : []
+  const setRetainedRecipients = (recipientIds: string[]) => {
+    if (!bot || !isGroup(bot) || thread) return
+    const next = { ...recipientGroups }
+    if (recipientIds.length) next[botId] = recipientIds
+    else delete next[botId]
+    setRecipientGroups(next)
+  }
+  const toggleDiscussion = () => {
+    if (!bot || !isGroup(bot)) return
+    setDiscussionGroups(discussion ? discussionGroups.filter((id) => id !== botId) : [...discussionGroups, botId])
+  }
+
+  const name = bot?.name ?? ''
+  const placeholder = thread
+    ? thread.placeholder
+    : about
+    ? tr('Message about “{title}”').replace('{title}', about.title)
+    : reply
+    ? tr('Reply…')
+    : bot && isGroup(bot)
+      ? tr('Message the group · @ to ask one bot')
+      : working
+        ? tr('Queue a message for {name}').replace('{name}', name)
+        : tr('Ask {name}').replace('{name}', name)
+
+  // The chat's sent bubbles draw its skills as chips (SkillText), so read them once even before a `/` is typed.
+  useEffect(() => { void plugins.load() }, [plugins])
+  // Picking a message to reply to brings the caret here.
+  useEffect(() => {
+    if (reply) field.current?.focus()
+  }, [reply])
+  // A thread opened or about to start is there to be written to.
+  useEffect(() => {
+    if (thread) field.current?.focus({ preventScroll: true })
+  }, [])
+
+  const suggestions = mentionSuggestions(draft, members)
+  const mention = (member: Bot) => {
+    setDraft(withMention(draft, member))
+    field.current?.focus()
+  }
+  const mentionMenu = useComposerMenu(draft, draft.length, suggestions, mention, (m) => returnMentions(m, draft))
+
+  const trigger = caret && caret.start !== caret.end ? null : slashTrigger(draft, caret?.end ?? draft.length)
+  const hostVersion = store.hostVersion?.version
+  const allCommands = slashCommands(bot, '', plugins.installedSkills, members, hostVersion)
+  const skills = chipSkills(allCommands, hostVersion)
+  // Fast mode is the bot's own, set from its chat.
+  const commands = trigger === null ? [] : offeredAt(matching(allCommands, trigger.query), trigger.place, hostVersion).filter((c) => c.action.kind !== 'fast' && (!thread || c.action.kind !== 'side'))
+
+  const run = (command: SlashCommand) => {
+    if (!bot) return
+    switch (command.action.kind) {
+      case 'side':
+        setDraft('/side ')
+        break
+      case 'skill': {
+        // In place of the `/partial`, the way typing would, so it can be undone.
+        if (trigger && field.current) replaceOffsets(field.current, trigger.start, trigger.end, skillInsert(draft, trigger, command.action.id))
+        break
+      }
+      case 'agent':
+        setDraft(`/${command.name} `)
+        break
+    }
+    field.current?.focus()
+  }
+  const commandMenu = useComposerMenu(draft, trigger?.end ?? -1, commands, run, (c) => returnRuns(c, trigger?.query ?? ''))
+
+  const submit = () => {
+    const built = files.length || thread ? null : builtInCommand(bot, draft, members, hostVersion)
+    const command = built?.action.kind === 'fast' ? null : built
+    if (!command && !canSend) return
+    // Sent once the words still on their way are in the box, with what was typed.
+    if (dictation.busy) return dictation.finish(submitLater)
+    if (command) return run(command)
+    const mentioned = bot && isGroup(bot) && !thread ? mentionedMembers(draft, members) : []
+    const everyone = !!bot && isGroup(bot) && !thread && mentionsEveryone(draft)
+    const addressedNow = everyone ? [] : mentioned.length ? mentioned.map((member) => member.id) : retainedRecipients.map((member) => member.id)
+    if (everyone || mentioned.length) setRetainedRecipients(addressedNow)
+    const sent = () => {
+      cancelReply?.()
+      pasted.current = []
+      setDraft('')
+      attach.clear()
+      field.current?.focus()
+    }
+    if (!thread) store.send(draft, botId, {
+      files,
+      pasted: pasted.current,
+      replyTo: reply ?? (about && artifactQuote(about)),
+      discussion,
+      botIds: addressedNow,
+    })
+    const waits = thread?.send(draft, files)
+    if (!waits) return sent()
+    setStarting(true)
+    void waits.then(sent, () => {}).finally(() => setStarting(false))
+  }
+  const submitLater = useSubmitAfterRender(submit)
+  useVoiceShortcut(dictation, draft, submitLater, () => field.current?.focus())
+
+  const trailing: Trailing = onInterrupt && !draft && !files.length ? 'interrupt' : working && !draft && !files.length ? 'stop' : onCall && !draft && !files.length ? 'call' : 'send'
+  const [symbol, label] = ({
+    interrupt: ['stop.fill', 'Interrupt'],
+    stop: ['stop.fill', tr('Stop')],
+    call: ['waveform', tr('Call')],
+    send: ['arrow.up', 'Send'],
+  } as const)[trailing]
+  const enabled = trailing !== 'send' || canSend
+
+  return (
+    <VStack>
+      <div className="composer" {...attach.drop}>
+        <div className="composer-surface">
+          <CommandMenu menu={commandMenu} agent={{ registry: (id) => store.agentRegistry(id), name: (id) => store.backendName(id) }} />
+          <MentionMenu menu={mentionMenu} />
+          <ComposerReveal open={!!reply}>
+            {reply ? (
+              <HStack gap={4} className="composer-reply">
+                <QuoteRow quote={reply} className="composer-reply-quote" />
+                <IconButton title="Cancel reply" icon="xmark" size={24} onClick={cancelReply} />
+              </HStack>
+            ) : null}
+          </ComposerReveal>
+          <ComposerRecipients recipients={retainedRecipients} remove={(id) => setRetainedRecipients(retainedRecipients.filter((member) => member.id !== id).map((member) => member.id))} />
+          <ComposerFiles files={files} remove={attach.remove} />
+          <div className="composer-box">
+            {/* The field on top; under it a row of what it sends with: files, what the bot runs on, the mic and send /
+                stop / call. */}
+            <ComposerField
+              field={field}
+              value={draft}
+              placeholder={placeholder}
+              label={thread ? thread.placeholder : tr(reply ? 'Reply' : 'Message')}
+              skills={skills}
+              onCaret={setCaret}
+              onChange={(text, at) => {
+                const removed = removedChip(draft, text, new Set(skills.keys()))
+                if (removed) analytics.track({ event: 'skill_chip_removed', place: removed })
+                setDraft(text)
+                setCaret(at)
+                // Starting a command: list the computer's skills again.
+                if (bot && at && slashTrigger(text, at.end)?.query === '') void plugins.refresh()
+              }}
+              onSend={submit}
+              onKey={(e, inInputMethod, at) => {
+                if (commandMenu.onKey(e, inInputMethod, at) || mentionMenu.onKey(e, inInputMethod, at)) return true
+                if (e.key !== 'Escape' || !reply) return false
+                e.preventDefault()
+                cancelReply?.()
+                return true
+              }}
+              onPaste={(e) => {
+                // Pasted text is sent marked as pasted: memory never takes it as the user's own words.
+                if (e.clipboardData.types.includes('text/plain') && !e.clipboardData.files.length) pasted.current.push(e.clipboardData.getData('text/plain'))
+                attach.paste(e)
+              }}
+            />
+            <div className="composer-toolbar">
+            {canAttach ? <AddFilesButton pick={attach.pick} /> : null}
+            {bot && isGroup(bot) && !thread ? (
+              <button
+                type="button"
+                className={`press discussion-toggle${discussion ? ' on' : ''}`}
+                aria-label="讨论"
+                aria-pressed={discussion}
+                title={discussion ? '讨论开启，Bot 将按成员顺序先后回复' : '开启后 Bot 将按成员顺序先后讨论'}
+                onClick={toggleDiscussion}
+              >
+                <Icon name="bubble.left.and.bubble.right" size={13} weight="medium" />
+                <span>讨论</span>
+              </button>
+            ) : null}
+            <span className="composer-toolbar-space" />
+            {thread ? thread.controls : null}
+            {dictation.listening || dictation.transcribing ? (
+              <RecordingPill
+                startedAt={dictation.startedAt}
+                sample={() => dictation}
+                onStop={() => dictation.finish()}
+                transcribing={dictation.transcribing}
+                className="composer-recording"
+              />
+            ) : dictation.available ? (
+              <HStack as="span" gap={0} className="composer-mic-group">
+                <button className="press composer-mic" aria-label={tr('Dictate')} title={tr('Dictate')} onClick={() => dictation.start(draft)}>
+                  <Icon name="mic" size={13} weight="medium" />
+                </button>
+                <DictationEngineMenu />
+              </HStack>
+            ) : null}
+            <button
+              className={trailing === 'interrupt' ? 'press composer-send interrupt' : 'press composer-send'}
+              disabled={!enabled}
+              aria-label={label}
+              title={label}
+              onClick={() => {
+                if (trailing === 'interrupt') onInterrupt?.()
+                else if (trailing === 'stop' && thread) thread.stop?.()
+                else if (trailing === 'stop') store.stop(botId)
+                else if (trailing === 'call') onCall?.()
+                else submit()
+              }}
+            >
+              {(['stop.fill', 'waveform', 'arrow.up'] as const).map((name) => (
+                <span key={name} aria-hidden="true" className={`composer-symbol ${name === symbol ? 'active' : ''}`}>
+                  <Icon name={name} size={name === 'stop.fill' ? 12 : name === 'waveform' ? 15 : 14} weight="bold" />
+                </span>
+              ))}
+            </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <Sheet open={voiceSettings} onClose={() => setVoiceSettings(false)}>
+        <VoiceChatSettingsView />
+      </Sheet>
+    </VStack>
+  )
+}
+
+/** Models retained from a leading @ message: each can be removed before the next question. */
+function ComposerRecipients({ recipients, remove }: { recipients: Bot[]; remove: (id: string) => void }) {
+  if (!recipients.length) return null
+  return (
+    <div className="composer-recipients" aria-label="本轮指定模型">
+      {recipients.map((member) => (
+        <button key={member.id} type="button" className="press composer-recipient" title={`移除 @${member.name}`} aria-label={`移除 @${member.name}`} onClick={() => remove(member.id)}>
+          <BotAvatar bot={member} size={16} animated={false} />
+          <span>@{member.name}</span>
+          <Icon name="xmark" size={9} weight="semibold" />
+        </button>
+      ))}
+    </div>
+  )
+}
+
+/** The files going with the next message, each with its remove button. */
+export function ComposerFiles({ files, remove }: { files: OutgoingFile[]; remove: (id: string) => void }) {
+  return (
+    <ComposerReveal open={files.length > 0}>
+      <div className="file-chips has-files">
+        {files.map((f) => <ComposerAttachment key={f.id} file={f} remove={() => remove(f.id)} />)}
+      </div>
+    </ComposerReveal>
+  )
+}
+
+/** The box's + : pick files to send. */
+export function AddFilesButton({ pick }: { pick: () => void }) {
+  const tr = useTr()
+  return (
+    <button className="press composer-add" aria-label={tr('Add files')} title={tr('Add files')} onClick={pick}>
+      <Icon name="plus" size={13} weight="medium" color="var(--text)" />
+    </button>
+  )
+}
+
+/** Keep the outgoing row until its height/fade transition finishes. */
+export function ComposerReveal({ open, children }: { open: boolean; children: ReactNode }) {
+  const { mounted, shown } = usePresence(open)
+  const last = useRef(children)
+  if (open) last.current = children
+  return <div className={`composer-reveal ${shown ? 'shown' : ''}`} inert={!open}>
+    <div>{mounted ? (open ? children : last.current) : null}</div>
+  </div>
+}
+

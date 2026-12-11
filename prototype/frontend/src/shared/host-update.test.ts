@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { hostUpdateFixture } from './test-support/host-update.ts'
+import { settle } from './test-support/main-module.ts'
+
+for (const platform of ['darwin', 'win32']) {
+  test(`${platform}: updating stops the bundled host after unregistering screen and persists restart`, async () => {
+    const f = hostUpdateFixture({ platform })
+    await f.host.prepareForUpdate()
+    await settle()
+    assert.deepEqual(f.order, ['unregisterScreen', 'stop'])
+    assert.equal(f.persisted.hostRestartAfterAppUpdate, true)
+    await f.host.refresh()
+    assert.deepEqual(f.calls, [['stop']], 'refresh cannot restart the host during replacement')
+    assert.equal(await f.host.isIdleForUpdate(), false)
+  })
+}
+
+for (const options of [{ platform: 'linux' }, { devPort: '19333' }]) {
+  test(`app replacement leaves externally managed hosts running: ${JSON.stringify(options)}`, async () => {
+    const f = hostUpdateFixture(options)
+    await f.host.prepareForUpdate()
+    assert.equal(f.calls.length, 0)
+    assert.equal(f.order.length, 0)
+    assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), false)
+  })
+}
+
+test('an install already in progress prevents update preparation from stopping the host', async () => {
+  const f = hostUpdateFixture()
+  const installing = f.host.install()
+  await settle()
+  await assert.rejects(f.host.prepareForUpdate(), /being installed/)
+  assert.equal(f.calls.some((args) => args[0] === 'stop'), false)
+  await f.tick(1000)
+  await installing
+})
+
+test('missing bundled binary rejects preparation without pretending stop succeeded', async () => {
+  const f = hostUpdateFixture({ missingBinary: true })
+  await assert.rejects(f.host.prepareForUpdate(), /bundled host is missing/)
+  assert.equal(f.calls.length, 0)
+})
+
+test('failed stop reports the error and cancellation reinstalls the service once', async () => {
+  const f = hostUpdateFixture()
+  f.behavior.stopStatus = 1
+  await assert.rejects(f.host.prepareForUpdate(), /service command failed/)
+  f.host.resumeAfterCancelledUpdate()
+  f.host.resumeAfterCancelledUpdate()
+  await settle()
+  assert.deepEqual(f.calls, [['stop'], ['install', '--port', '19222']])
+  await f.tick(1000)
+})
+
+test('new app launch reinstalls the host and clears restart marker only after health matches', async () => {
+  const f = hostUpdateFixture({ restartMarker: true })
+  const starting = f.host.refresh()
+  await settle()
+  assert.deepEqual(f.calls, [['install', '--port', '19222']])
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), true)
+  f.behavior.reachable = false
+  await f.tick(1000)
+  await starting
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), true)
+  f.behavior.reachable = true
+  await f.tick(5000)
+  assert.equal(f.host.state.kind, 'running')
+  assert.equal(f.host.local?.computerId, 'fixture-computer')
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), false)
+})
+
+test('a stale host binary cannot satisfy the restart marker', async () => {
+  const f = hostUpdateFixture({ restartMarker: true })
+  f.behavior.wrongBinary = true
+  const starting = f.host.refresh()
+  await settle()
+  await f.tick(1000)
+  await starting
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), true)
+  assert.notEqual(f.host.state.kind, 'running')
+})
+
+test('failed service installation keeps the restart marker and exposes the error', async () => {
+  const f = hostUpdateFixture({ restartMarker: true })
+  f.behavior.installStatus = 1
+  await f.host.refresh()
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), true)
+  assert.equal(f.host.state.kind, 'failed')
+  if (f.host.state.kind === 'failed') assert.match(f.host.state.message, /service command failed/)
+})
+
+test('an uninstalled host does not acquire a restart marker', async () => {
+  const f = hostUpdateFixture({ installed: false })
+  await f.host.prepareForUpdate()
+  assert.equal(f.prefs.get('hostRestartAfterAppUpdate'), false)
+})
+
+test('win32: a running host whose Run entry was dropped is not installed again', async () => {
+  const f = hostUpdateFixture({ platform: 'win32', installed: false })
+  await f.host.refresh()
+  assert.deepEqual(f.calls, [], 'reinstalling would stop the running host')
+  f.behavior.reachable = false
+  const installing = f.host.refresh()
+  await settle()
+  assert.deepEqual(f.calls, [['install', '--port', '19222']])
+  await f.tick(1000)
+  await installing
+})
+
+test('idle detection distinguishes working, offline and idle hosts', async () => {
+  const f = hostUpdateFixture()
+  assert.equal(await f.host.isIdleForUpdate(), true)
+  f.behavior.busy = true
+  assert.equal(await f.host.isIdleForUpdate(), false)
+  f.behavior.reachable = false
+  assert.equal(await f.host.isIdleForUpdate(), false)
+})
+
+test('win32: a working host whose Run entry was dropped holds the update', async () => {
+  const f = hostUpdateFixture({ platform: 'win32', installed: false })
+  f.behavior.busy = true
+  assert.equal(await f.host.isIdleForUpdate(), false)
+  f.behavior.busy = false
+  assert.equal(await f.host.isIdleForUpdate(), true)
+  f.behavior.reachable = false
+  assert.equal(await f.host.isIdleForUpdate(), true, 'no service and no host: nothing to interrupt')
+})
+
+
+test('an update another device asks for reaches the updater once per request', async () => {
+  const f = hostUpdateFixture()
+  let requests = 0
+  f.host.on('updateRequested', () => requests++)
+  const installing = f.host.install()
+  await settle()
+  await f.tick(1000)
+  await installing
+  assert.equal(requests, 0)
+  f.behavior.updateRequested = 1_000
+  await f.tick(5000)
+  await f.tick(5000)
+  assert.equal(requests, 1, 'a request the poll sees again is passed on once')
+  f.behavior.updateRequested = 2_000
+  await f.tick(5000)
+  assert.equal(requests, 2)
+  assert.ok(f.fetched.length > 0 && f.fetched.every((url) => url.endsWith('/health?app=true')), 'the poll tells the host this app is open')
+})
+
+test('development install and stop reject a production binary before touching its service', async () => {
+  const f = hostUpdateFixture({ environment: 'dev' })
+  f.behavior.binaryEnvironment = 'main'
+  await f.host.install()
+  assert.equal(f.host.state.kind, 'failed')
+  assert.deepEqual(f.calls, [])
+  assert.equal(await f.host.uninstall(), false)
+  assert.deepEqual(f.calls, [])
+})
+
+test('development service installs on its own port', async () => {
+  const f = hostUpdateFixture({ environment: 'dev' })
+  const installing = f.host.install()
+  await settle()
+  assert.deepEqual(f.calls, [['install', '--port', '19223']])
+  await f.tick(1000)
+  await installing
+  assert.equal(f.host.state.kind, 'running')
+})

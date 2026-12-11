@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="icon" type="image/png" sizes="16x16" href="/favicon-16.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/site.webmanifest" />
+    <meta name="theme-color" content="#000000" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <meta name="robots" content="noindex" />
+    <title>Codync demo</title>
+    <style>
+      .boot-loading {
+        box-sizing: border-box;
+        display: grid;
+        min-height: 100vh;
+        place-items: center;
+        padding: 24px;
+        color: #5f6062;
+        background: #fff;
+        font: 14px/1.5 -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      }
+      .boot-error {
+        max-width: 440px;
+        color: #1a1c1f;
+        text-align: center;
+      }
+      .boot-error strong { display: block; margin-bottom: 8px; font-size: 16px; }
+      @media (prefers-color-scheme: dark) {
+        .boot-loading { color: #bcbcbc; background: #181818; }
+        .boot-error { color: #dfdfdf; }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="root"><div class="boot-loading">正在加载…</div></div>
+    <script>
+      (function () {
+        var root = document.getElementById('root')
+        function showError(reason) {
+          if (!root || !root.querySelector('.boot-loading')) return
+          var panel = document.createElement('div')
+          panel.className = 'boot-loading'
+          var content = document.createElement('div')
+          content.className = 'boot-error'
+          var heading = document.createElement('strong')
+          heading.textContent = '页面启动失败'
+          var detail = document.createElement('span')
+          detail.textContent = String(reason || '浏览器未能执行页面脚本')
+          content.appendChild(heading)
+          content.appendChild(detail)
+          panel.appendChild(content)
+          root.replaceChildren(panel)
+        }
+        window.__codyncBootError = showError
+        window.addEventListener('error', function (event) {
+          if (event.target && event.target.tagName === 'SCRIPT') showError('脚本加载失败')
+          else if (event.error) showError(event.error.message || event.error)
+        })
+        window.addEventListener('unhandledrejection', function (event) {
+          var reason = event.reason
+          showError(reason && reason.message ? reason.message : reason)
+        })
+      })()
+    </script>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
+

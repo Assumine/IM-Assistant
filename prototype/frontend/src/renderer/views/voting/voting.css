@@ -1,0 +1,1774 @@
+/* The global reminder floats only while a human decision blocks a vote. */
+.voting-pending-reminder {
+  position: absolute;
+  z-index: 4;
+  top: 54px;
+  right: 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-s);
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+}
+.voting-pending-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warning);
+}
+.voting-pending-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.voting-pending-content {
+  flex: 1;
+  min-height: 0;
+}
+.voting-pending-picker {
+  display: flex;
+  gap: 6px;
+  padding: 8px 12px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--border);
+}
+.voting-pending-picker button {
+  flex: none;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+}
+.voting-pending-picker button.on {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+/* The four-model vote lives inside the group chat's existing details language: quiet cards, one accent for action,
+   model colours only on avatars, and a compact audit trail. */
+.group-voting-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: calc(100% - 40px);
+  margin: 0 20px 12px;
+  padding: 12px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  text-align: left;
+  transition: background-color var(--hover), box-shadow var(--hover);
+}
+.group-voting-entry:hover {
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--stroke-strong);
+}
+.group-voting-entry-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-m);
+  background: var(--background);
+  color: var(--secondary);
+}
+
+.voting-page {
+  height: 100%;
+  min-height: 0;
+}
+.voting-layout {
+  display: grid;
+  grid-template-columns: 226px minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+  border-top: 1px solid var(--border);
+}
+.voting-history {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 14px 12px;
+  border-right: 1px solid var(--border);
+  overflow: hidden;
+}
+.voting-new {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-m);
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  text-align: left;
+  transition: background-color var(--hover), color var(--hover);
+}
+.voting-new:hover, .voting-new.on {
+  background: var(--field);
+  color: var(--text);
+}
+.voting-new:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  background: transparent;
+}
+.voting-history-list {
+  min-height: 0;
+  overflow-y: auto;
+}
+.voting-history-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 49px;
+  padding: 7px 6px 7px 8px;
+  border-radius: var(--radius-m);
+  text-align: left;
+  transition: background-color var(--hover);
+}
+.voting-history-row:hover {
+  background: var(--field);
+}
+.voting-history-row.selected {
+  background: var(--roster-selected);
+}
+.voting-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--secondary);
+}
+.voting-status-dot.awaiting_human { background: var(--warning); }
+.voting-status-dot.complete { background: var(--added); }
+.voting-main {
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 22px 28px;
+  overflow-y: auto;
+}
+.voting-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 260px;
+}
+.voting-error {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 14px;
+  padding: 10px 12px;
+  border-radius: var(--radius-m);
+  background: var(--danger-fill);
+  color: var(--on-danger);
+  font-size: var(--text-caption);
+  overflow-wrap: anywhere;
+}
+
+.voting-create {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  max-width: 720px;
+  margin: 0 auto;
+}
+.voting-create-heading {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 0 4px;
+}
+.voting-create-kicker {
+  color: var(--tertiary);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+}
+.voting-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+.voting-field textarea,
+.voting-field select,
+.voting-decision input {
+  width: 100%;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: var(--radius-m);
+  outline: none;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+}
+.voting-field textarea {
+  min-height: 96px;
+  padding: 12px 14px;
+  resize: vertical;
+  line-height: 1.55;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-field select {
+  height: 38px;
+  padding: 0 12px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-player-picker,
+.voting-participant-picker {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.voting-participant {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 10px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+  text-align: left;
+}
+.voting-participant.selected {
+  background: var(--field);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+.voting-check {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 50%;
+  color: transparent;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-check.on {
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: none;
+}
+.voting-create-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding-top: 4px;
+}
+
+.voting-session {
+  max-width: 760px;
+  margin: 0 auto;
+}
+.voting-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 22px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--secondary);
+  font-size: var(--text-footnote);
+  font-weight: 600;
+}
+.voting-status.awaiting_human {
+  color: var(--attention);
+  box-shadow: inset 0 0 0 1px rgba(240, 160, 48, 0.25);
+}
+.voting-status.complete {
+  color: var(--added);
+}
+
+.voting-participants {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.voting-participant-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-participant-placeholder {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--field);
+}
+.voting-phases {
+  display: flex;
+  gap: 3px;
+  width: 100%;
+  padding: 7px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  overflow-x: auto;
+}
+.voting-phase-step {
+  display: flex;
+  flex: 1 0 70px;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  padding: 4px 5px;
+  border-radius: var(--radius-s);
+  opacity: 0.52;
+}
+.voting-phase-step > span {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 9px;
+  font-weight: 700;
+}
+.voting-phase-step.current {
+  opacity: 1;
+  background: var(--field);
+}
+.voting-phase-step.current > span, .voting-phase-step.done > span {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.voting-phase-step.done { opacity: 0.75; }
+
+.voting-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.voting-progress-track {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+}
+.voting-progress-track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width 240ms var(--ease-out);
+}
+.voting-human-gate {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 13px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--warning);
+}
+.voting-stage-heading {
+  display: grid;
+  grid-template-columns: minmax(130px, auto) 1fr;
+  align-items: end;
+  gap: 18px;
+  padding-top: 3px;
+}
+.voting-stage-heading > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.voting-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-section-title {
+  min-height: 19px;
+}
+.voting-items {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+.voting-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 10px 11px;
+  border-radius: var(--radius-m);
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-item.locked {
+  box-shadow: inset 0 0 0 1.5px var(--stroke-strong);
+}
+.voting-state {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: var(--radius-pill);
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 9px;
+  font-weight: 650;
+}
+.voting-state.locked { color: var(--text); }
+.voting-spacer { flex: 1; min-width: 6px; }
+.voting-declarations {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  grid-column: 1 / -1;
+  margin-top: 3px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.voting-declaration {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+
+.voting-private-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.voting-collection {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-private-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 30px;
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+}
+.voting-collection-row, .voting-ballot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  border-radius: var(--radius-s);
+  background: var(--background);
+}
+.voting-unanswered {
+  color: var(--attention);
+  font-size: var(--text-footnote);
+}
+
+.voting-reviews {
+  box-shadow: inset 0 0 0 1px rgba(240, 160, 48, 0.22);
+}
+.voting-report {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  padding: 11px;
+  border-radius: var(--radius-m);
+  background: var(--background);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.voting-report.decided { opacity: 0.82; }
+.voting-report-phase {
+  flex: none;
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+}
+.voting-report-quote {
+  padding: 7px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voting-decision {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+.voting-decision input {
+  min-width: 160px;
+  height: 32px;
+  flex: 1;
+  padding: 0 10px;
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.voting-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 15px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  box-shadow: inset 3px 0 0 var(--added);
+}
+.voting-result-row {
+  display: grid;
+  grid-template-columns: 90px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  min-width: 0;
+}
+.voting-result-ids {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.voting-result-ids > span {
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--background);
+  font-size: var(--text-callout);
+  overflow-wrap: anywhere;
+}
+.voting-audit-details {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+}
+.voting-audit-details summary {
+  cursor: pointer;
+  color: var(--secondary);
+  font-size: var(--text-caption);
+  font-weight: 600;
+}
+.voting-audit-details pre {
+  max-height: 260px;
+  overflow: auto;
+  margin: 8px 0 0;
+  padding: 9px;
+  border-radius: var(--radius-s);
+  background: var(--code-background);
+  color: var(--secondary);
+  font-size: var(--text-footnote);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.voting-empty {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 14px;
+  border-radius: var(--radius-m);
+  background: var(--surface);
+}
+
+@container (max-width: 700px) {
+  .voting-layout { grid-template-columns: 1fr; }
+  .voting-history { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .voting-main { padding: 16px; }
+  .voting-items, .voting-private-grid, .voting-participant-picker { grid-template-columns: 1fr; }
+  .voting-create-footer { align-items: flex-start; flex-direction: column; }
+  .voting-stage-heading { grid-template-columns: 1fr; }
+}
+@media (max-width: 760px) {
+  .voting-layout { grid-template-columns: 1fr; }
+  .voting-history { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--border); }
+  .voting-main { padding: 16px; }
+  .voting-items, .voting-private-grid, .voting-participant-picker { grid-template-columns: 1fr; }
+  .voting-create-footer { align-items: flex-start; flex-direction: column; }
+  .voting-stage-heading { grid-template-columns: 1fr; }
+}
+
+
+/* The completed vote settles into a single, static result card in the conversation. */
+.inline-vote-row { padding: 12px 0 8px; }
+.inline-vote-card,
+.inline-vote-result-card {
+  scroll-margin-top: 64px;
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  min-width: 0;
+  overflow: visible;
+  background: transparent;
+  box-shadow: none;
+}
+.inline-vote-header,
+.inline-vote-result-header {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 5px 4px 11px;
+}
+.inline-vote-header-actions,
+.inline-vote-result-actions { flex: none; }
+.inline-vote-kicker-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  color: var(--secondary);
+  background: var(--field);
+}
+.inline-vote-live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--tertiary); }
+.inline-vote-live-dot.running {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent);
+  animation: inline-vote-pulse 1.8s ease-in-out infinite;
+}
+.inline-vote-live-dot.awaiting_human { background: var(--warning); }
+.inline-vote-live-dot.complete { background: var(--added); }
+.inline-vote-title-row,
+.inline-vote-result-title-row { min-width: 0; }
+.inline-vote-avatar-stack { display: inline-flex; flex: none; align-items: center; }
+.inline-vote-avatar-stack > span {
+  display: inline-flex;
+  margin-left: -7px;
+  padding: 2px;
+  border-radius: 50%;
+  background: var(--background);
+}
+.inline-vote-avatar-stack > span:first-child { margin-left: 0; }
+.inline-vote-topic { overflow-wrap: anywhere; text-wrap: pretty; }
+.inline-vote-icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: var(--secondary);
+}
+.inline-vote-icon-button:hover { background: var(--field); color: var(--text); }
+.inline-vote-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 4px 8px;
+  padding: 7px 9px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--warning) 9%, transparent);
+  color: var(--secondary);
+}
+.inline-vote-body,
+.inline-vote-result-body {
+  min-width: 0;
+  padding: 0 4px;
+}
+.inline-vote-expanded-history {
+  padding: 2px 0 8px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 74%, transparent);
+}
+.inline-vote-expanded-heading {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 0 8px;
+}
+.inline-vote-expanded-heading > span {
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 72%, transparent);
+}
+.inline-vote-expanded-history .voting-session { gap: 14px; }
+.inline-vote-expanded-history .voting-audit-details { margin-top: 2px; }
+.inline-vote-result-loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 96px;
+}
+.inline-vote-result-summary {
+  padding: 9px 10px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--field) 58%, transparent);
+}
+.inline-vote-result-summary-item { display: inline-flex; align-items: center; gap: 5px; }
+.inline-vote-result-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 9px;
+}
+.inline-vote-result-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 9px 10px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--field) 48%, transparent);
+}
+.inline-vote-result-group.consensus { background: color-mix(in srgb, var(--added) 5%, var(--field)); }
+.inline-vote-result-group-head { min-height: 20px; }
+.inline-vote-result-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: var(--background);
+}
+.inline-vote-result-item + .inline-vote-result-item { margin-top: 1px; }
+.inline-vote-result-item-head { min-width: 0; }
+.inline-vote-result-lock { color: var(--tertiary); font-size: var(--text-footnote); }
+.inline-vote-result-signals {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+}
+.inline-vote-signal {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  padding: 1px 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--field) 58%, transparent);
+  color: var(--tertiary);
+  font-variant-numeric: tabular-nums;
+}
+.inline-vote-signal-separator { color: color-mix(in srgb, var(--tertiary) 48%, transparent); }
+.inline-vote-result-none { padding: 2px; }
+.inline-vote-model-placeholder {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: 9px;
+}
+.inline-vote-spacer { flex: 1; }
+
+@media (max-width: 620px) {
+  .inline-vote-row { padding-top: 8px; }
+  .inline-vote-header,
+  .inline-vote-result-header { position: relative; display: block; padding: 3px 2px 9px; }
+  .inline-vote-header > :first-child,
+  .inline-vote-result-header > :first-child { padding-right: 30px; }
+  .inline-vote-header-actions,
+  .inline-vote-result-actions { position: static; margin-top: 7px; justify-content: flex-end; }
+  .inline-vote-title-row,
+  .inline-vote-result-title-row { flex-direction: column; align-items: flex-start; gap: 7px; }
+  .inline-vote-avatar-stack > span { margin-left: -9px; }
+  .inline-vote-body,
+  .inline-vote-result-body { padding-inline: 2px; }
+  .inline-vote-result-item-head { flex-wrap: wrap; }
+}
+
+@keyframes inline-vote-pulse {
+  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent); }
+  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 14%, transparent); }
+}
+
+
+/* Result-first hierarchy: the conclusion is the message, authorship and protocol state sit below it. */
+.inline-vote-card.inline-vote-result-card {
+  width: 100%;
+  max-width: 100%;
+  margin-left: 0;
+  margin-right: auto;
+}
+.inline-vote-result-copy { overflow-wrap: anywhere; }
+.inline-vote-result-item {
+  gap: 5px;
+  padding: 8px 3px 9px;
+  border-radius: 0;
+  background: transparent;
+}
+.inline-vote-result-item + .inline-vote-result-item {
+  margin-top: 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+.inline-vote-result-item-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  color: var(--tertiary);
+}
+.inline-vote-result-group {
+  gap: 2px;
+  padding: 4px 8px 2px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--field) 42%, transparent);
+}
+.inline-vote-result-group.consensus { background: color-mix(in srgb, var(--added) 4%, var(--field)); }
+.inline-vote-result-group-head { min-height: 22px; padding-inline: 3px; }
+.inline-vote-result-signals { margin-top: 1px; border-top: 0; padding-top: 2px; }
+
+/* Hover/focus disclosure on a challenge count. It stays an overlay so opening it cannot reflow the result card. */
+.inline-vote-challenge-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.inline-vote-signal-button { border: 0; cursor: pointer; padding-inline: 3px; background: transparent; }
+.inline-vote-challenger-avatars { display: inline-flex; align-items: center; padding-left: 2px; }
+.inline-vote-challenger-avatars > * + * { margin-left: -5px; }
+.inline-vote-challenge-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--warning) 12%, var(--field));
+  color: var(--attention);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.inline-vote-signal-button:hover,
+.inline-vote-signal-button[aria-expanded='true'] {
+  color: var(--text);
+  background: var(--field);
+}
+.inline-vote-challenge-popover {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  top: calc(100% + 5px);
+  bottom: auto;
+  width: max-content;
+  max-width: min(620px, calc(100vw - 100px));
+  box-sizing: border-box;
+  padding: 9px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-m);
+  animation: inline-vote-popover 140ms ease both;
+}
+.inline-vote-thread { display: flex; flex-direction: column; gap: 5px; padding: 5px 0 7px; border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent); }
+.inline-vote-thread:first-of-type { border-top: 0; }
+
+/* A readable replay, assembled from ordinary chat bubbles instead of an audit table. */
+.inline-vote-history { display: flex; flex-direction: column; gap: 2px; }
+.inline-vote-history-heading {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 0 6px;
+}
+.inline-vote-history-heading > span:first-child,
+.inline-vote-history-heading > span:last-child {
+  flex: 1;
+  height: 1px;
+  background: color-mix(in srgb, var(--border) 60%, transparent);
+}
+.inline-vote-timeline-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 5px 0;
+}
+.inline-vote-timeline-message.left { padding-right: 64px; }
+.inline-vote-timeline-message.right { justify-content: flex-end; padding-left: 64px; }
+.inline-vote-timeline-copy { display: flex; flex-direction: column; min-width: 0; max-width: calc(100% - 32px); gap: 3px; }
+.inline-vote-timeline-message.right .inline-vote-timeline-copy { align-items: flex-end; }
+.inline-vote-timeline-author { padding-inline: 2px; }
+.inline-vote-timeline-bubble { max-width: 100%; overflow-wrap: anywhere; }
+.inline-vote-exchange { display: flex; flex-direction: column; gap: 1px; padding-bottom: 3px; }
+.inline-vote-progress-line {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 4px;
+  color: var(--tertiary);
+}
+.inline-vote-history-empty { padding: 5px 4px 7px; }
+.inline-vote-round-line {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 4px 7px;
+}
+.inline-vote-history-gate {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 7px 4px;
+  padding: 8px 9px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--warning) 8%, var(--field));
+}
+.inline-vote-thinking-dots { display: inline-flex; flex: none; align-items: center; gap: 2px; padding: 4px 6px; border-radius: 99px; background: var(--field); }
+.inline-vote-thinking-dots i { display: block; width: 3px; height: 3px; border-radius: 50%; background: var(--tertiary); animation: inline-vote-typing 1.15s ease-in-out infinite; }
+.inline-vote-thinking-dots i:nth-child(2) { animation-delay: 120ms; }
+.inline-vote-thinking-dots i:nth-child(3) { animation-delay: 240ms; }
+
+@keyframes inline-vote-popover {
+  from { opacity: 0; transform: translateY(3px) scale(.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@keyframes inline-vote-typing {
+  0%, 70%, 100% { opacity: .3; transform: translateY(0); }
+  35% { opacity: 1; transform: translateY(-1px); }
+}
+
+@media (max-width: 620px) {
+  .inline-vote-card.inline-vote-result-card { max-width: 100%; }
+  .inline-vote-result-group { padding-inline: 6px; }
+  .inline-vote-challenge-popover {
+    left: auto;
+    right: 0;
+    width: max-content;
+    max-width: calc(100vw - 100px);
+  }
+  .inline-vote-timeline-message.left { padding-right: 18px; }
+  .inline-vote-timeline-message.right { padding-left: 18px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .inline-vote-challenge-popover,
+  .inline-vote-thinking-dots i,
+  .inline-vote-live-dot.running { animation: none; }
+}
+
+
+/* The conclusion is the message. Supporters and challenges sit beside it as a quiet activity rail. */
+.inline-vote-result-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  padding: 8px 3px 9px;
+}
+.inline-vote-result-message { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; min-width: 0; }
+.inline-vote-result-copy {
+  display: block;
+  width: fit-content;
+  max-width: 100%;
+  padding: 7px 9px;
+  border-radius: var(--radius-l);
+  background: var(--chat-agent);
+  color: var(--text);
+  font-size: var(--conversation);
+  line-height: 1.5;
+}
+.inline-vote-result-item-head { padding-left: 2px; }
+.inline-vote-item-activity {
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  align-self: start;
+  gap: 5px;
+  min-width: 0;
+}
+.inline-vote-support {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 6px 2px 2px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--field) 62%, transparent);
+}
+.inline-vote-support-avatars { display: inline-flex; align-items: center; padding-left: 2px; }
+.inline-vote-support-avatars > * + * { margin-left: -5px; }
+.inline-vote-signal-button { max-width: 120px; }
+.inline-vote-challenge-trigger > .inline-vote-challenge-popover { left: auto; right: 0; }
+.inline-vote-model-stream { display: flex; flex-direction: column; }
+.inline-vote-stream-author { padding: 7px 0 3px 2px; }
+.inline-vote-timeline-message.continuation { padding-left: 31px; }
+.inline-vote-result-author-group { display: flex; flex-direction: column; gap: 2px; }
+.inline-vote-result-author-group + .inline-vote-result-author-group { margin-top: 4px; padding-top: 5px; border-top: 1px solid color-mix(in srgb, var(--border) 60%, transparent); }
+.inline-vote-result-author-group > .inline-vote-stream-author { padding-left: 1px; }
+.inline-vote-history-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.inline-vote-history-item > .inline-vote-timeline-message { min-width: 0; padding-right: 0; }
+.inline-vote-history-item .inline-vote-timeline-copy { max-width: 100%; }
+.inline-vote-timeline-message.reserved { opacity: .7; }
+.inline-vote-timeline-message.reserved .inline-vote-timeline-author { opacity: .6; }
+.inline-vote-reserved-lines { display: flex; flex-direction: column; gap: 7px; width: 180px; height: 34px; justify-content: center; }
+.inline-vote-reserved-lines i {
+  display: block;
+  height: 5px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--tertiary) 15%, transparent);
+  animation: inline-vote-reserve 1.8s ease-in-out infinite;
+}
+.inline-vote-reserved-lines i:last-child { width: 68%; animation-delay: 180ms; }
+
+@keyframes inline-vote-reserve {
+  0%, 100% { opacity: .35; }
+  50% { opacity: .72; }
+}
+
+@media (max-width: 620px) {
+  .inline-vote-result-item,
+  .inline-vote-history-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .inline-vote-item-activity { flex-direction: row; flex-wrap: wrap; align-items: center; min-width: 0; padding-left: 32px; }
+  .inline-vote-result-item .inline-vote-item-activity { padding-left: 0; }
+  .inline-vote-challenge-trigger > .inline-vote-challenge-popover { left: auto; right: 0; }
+  .inline-vote-timeline-message.left { padding-right: 16px; }
+  .inline-vote-timeline-message.right { padding-left: 16px; }
+}
+
+
+/* Live vote state is a per-model activity strip. It disappears when the vote completes. */
+.inline-vote-live-board {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 4px 0 10px;
+  padding: 8px 9px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--field) 50%, transparent);
+}
+.inline-vote-live-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+.inline-vote-live-model {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  padding: 5px 6px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--background) 70%, transparent);
+}
+.inline-vote-live-model.complete {
+  background: color-mix(in srgb, var(--added) 5%, var(--background));
+}
+.inline-vote-live-model.failed {
+  background: color-mix(in srgb, var(--danger) 5%, var(--background));
+}
+.inline-vote-round-line { justify-content: center; text-align: center; }
+.inline-vote-history-gate strong { font-weight: 600; color: var(--secondary); }
+
+@media (max-width: 620px) {
+  .inline-vote-live-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+
+/* Strict left/right challenge dialogue. Avatar and author share the same side as the bubble. */
+.inline-vote-thread-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  width: 100%;
+  padding-block: 3px;
+}
+.inline-vote-thread-message.left { justify-content: flex-start; padding-right: 36px; }
+.inline-vote-thread-message.right { justify-content: flex-end; padding-left: 36px; }
+.inline-vote-thread-copy { display: flex; flex-direction: column; gap: 2px; max-width: calc(100% - 26px); min-width: 0; }
+.inline-vote-thread-message.left .inline-vote-thread-copy { align-items: flex-start; }
+.inline-vote-thread-message.right .inline-vote-thread-copy { align-items: flex-end; text-align: right; }
+.inline-vote-thread-author { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.inline-vote-thread-bubble { max-width: 100%; text-align: left; overflow-wrap: anywhere; }
+.inline-vote-thread-message.right .inline-vote-thread-bubble { margin-left: auto; }
+
+/* Final outcomes are one flat message list grouped only by author. */
+.inline-vote-result-overview { display: flex; flex-direction: column; gap: 8px; }
+.inline-vote-result-author-group > .inline-vote-result-item { border-top: 0; }
+.inline-vote-result-item-head { gap: 5px; }
+.inline-vote-result-item-head svg { flex: none; }
+.inline-vote-outcome {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 5px;
+  border-radius: 99px;
+  background: var(--field);
+  color: var(--tertiary);
+}
+.inline-vote-outcome.consensus { color: var(--added); background: color-mix(in srgb, var(--added) 8%, var(--field)); }
+
+@media (max-width: 620px) {
+  .inline-vote-thread-message.left { padding-right: 18px; }
+  .inline-vote-thread-message.right { padding-left: 18px; }
+}
+
+
+/* Unified result activity rail: outcome, support, and challenge share one compact row. */
+.inline-vote-item-activity {
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  max-width: 100%;
+}
+.inline-vote-outcome,
+.inline-vote-support,
+.inline-vote-signal-button {
+  min-height: 24px;
+  white-space: nowrap;
+}
+.inline-vote-outcome {
+  padding: 2px 7px;
+  font-size: var(--text-footnote);
+  line-height: 1;
+}
+.inline-vote-support,
+.inline-vote-signal-button {
+  gap: 4px;
+  padding: 2px 7px 2px 2px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--field) 62%, transparent);
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+}
+.inline-vote-support-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--secondary);
+}
+.inline-vote-signal-label {
+  color: var(--tertiary);
+  white-space: nowrap;
+}
+.inline-vote-signal-compact-icon {
+  display: none;
+  align-items: center;
+  justify-content: center;
+}
+
+@media (max-width: 620px) {
+  .inline-vote-support,
+  .inline-vote-signal-button {
+    gap: 3px;
+    min-height: 22px;
+    padding: 2px 6px;
+  }
+  .inline-vote-support-avatars,
+  .inline-vote-challenger-avatars,
+  .inline-vote-signal-label {
+    display: none;
+  }
+  .inline-vote-signal-compact-icon {
+    display: inline-flex;
+  }
+}
+
+
+/* Review history is a phase timeline, separated by quiet rules rather than nested boxes. */
+.inline-vote-history-heading {
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 15px 0 8px;
+}
+.inline-vote-history-heading > span:first-child,
+.inline-vote-history-heading > span:last-child {
+  min-width: 28px;
+}
+.inline-vote-stage-title {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+}
+.inline-vote-round-line {
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 5px 0 3px;
+  padding: 9px 4px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 64%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--border) 64%, transparent);
+}
+.inline-vote-round-marker {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 24px;
+  padding: 2px 7px;
+  border-radius: 99px;
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+  white-space: nowrap;
+}
+.inline-vote-round-marker.first {
+  color: var(--added);
+  background: color-mix(in srgb, var(--added) 8%, var(--field));
+}
+.inline-vote-round-marker.next {
+  color: var(--secondary);
+  background: color-mix(in srgb, var(--field) 70%, transparent);
+}
+
+/* Reports stay attached to the record they concern, with the same disclosure behavior as a challenge. */
+.inline-vote-report-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.inline-vote-report-avatars {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 2px;
+}
+.inline-vote-report-avatars > * + * { margin-left: -5px; }
+.inline-vote-report-button {
+  background: color-mix(in srgb, var(--warning) 9%, var(--field));
+}
+.inline-vote-report-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--danger) 10%, var(--field));
+  color: var(--danger);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.inline-vote-report-trigger > .inline-vote-challenge-popover {
+  left: auto;
+  right: 0;
+  max-width: min(700px, calc(100vw - 72px));
+}
+.inline-vote-report-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 7px 0;
+  border-top: 1px solid color-mix(in srgb, var(--border) 68%, transparent);
+}
+.inline-vote-report-entry:first-child {
+  padding-top: 2px;
+  border-top: 0;
+}
+.inline-vote-report-source {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-left: 26px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--field) 58%, transparent);
+}
+.inline-vote-report-votes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-left: 26px;
+  padding: 7px 8px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--field) 48%, transparent);
+}
+.inline-vote-report-vote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.inline-vote-report-vote.agree { color: var(--added); }
+.inline-vote-report-vote.opposed { color: var(--danger); }
+.inline-vote-report-status {
+  margin-left: 26px;
+}
+
+@media (max-width: 620px) {
+  .inline-vote-report-trigger > .inline-vote-challenge-popover {
+    left: auto;
+    right: 0;
+    max-width: calc(100vw - 42px);
+  }
+  .inline-vote-report-source,
+  .inline-vote-report-votes,
+  .inline-vote-report-status {
+    margin-left: 0;
+  }
+  .inline-vote-report-avatars { display: none; }
+}
+
+
+/* The action rail uses icon-first controls; the final outcome sits on its own quiet second line. */
+.inline-vote-item-activity {
+  flex-direction: column;
+  flex-wrap: nowrap;
+  align-items: flex-end;
+  justify-content: flex-start;
+  gap: 3px;
+}
+.inline-vote-item-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 3px;
+  min-width: 0;
+  max-width: 100%;
+}
+.inline-vote-item-actions .inline-vote-outcome { order: 99; }
+.inline-vote-signal-count {
+  min-width: 0;
+  height: auto;
+  padding: 0;
+  border-radius: 0;
+  background: none;
+  color: var(--secondary);
+  font-size: inherit;
+  line-height: inherit;
+}
+.inline-vote-challenge-count,
+.inline-vote-report-count { background: none; color: var(--secondary); }
+.inline-vote-round-marker {
+  min-height: 24px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--secondary);
+  gap: 2px;
+  font-weight: 500;
+}
+.inline-vote-round-marker.first,
+.inline-vote-round-marker.next { background: transparent; color: var(--secondary); }
+.inline-vote-support,
+.inline-vote-signal-button {
+  gap: 3px;
+  padding: 2px 6px 2px 3px;
+}
+.inline-vote-support-avatars > * + *,
+.inline-vote-challenger-avatars > * + *,
+.inline-vote-report-avatars > * + * { margin-left: -5px; }
+.inline-vote-report-button { background: color-mix(in srgb, var(--field) 62%, transparent); }
+.inline-vote-avatar-stack > span {
+  margin-left: -7px;
+  padding: 2px;
+}
+
+@media (max-width: 620px) {
+  .inline-vote-item-activity {
+    flex-direction: column;
+    align-items: flex-end;
+  }
+  .inline-vote-item-actions {
+    justify-content: flex-end;
+  }
+  .inline-vote-round-marker { min-height: 22px; }
+  .inline-vote-avatar-stack > span { margin-left: -9px; }
+  .inline-vote-signal-compact-icon { width: 15px; height: 15px; }
+}
+
+
+/* Vote rounds are the two decision points, so they get explicit but compact review surfaces. */
+.inline-vote-vote-round {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 10px 0 8px;
+  padding: 8px 9px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--field) 52%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border) 74%, transparent);
+}
+.inline-vote-vote-round.round-2 {
+  background: color-mix(in srgb, var(--accent) 4%, var(--field));
+}
+.inline-vote-vote-round-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+}
+.inline-vote-round-number {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1px solid var(--border);
+  color: var(--secondary);
+  background: var(--background);
+  font-size: var(--text-footnote);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.inline-vote-ballot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.inline-vote-ballot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px 7px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--background) 78%, transparent);
+}
+.inline-vote-ballot-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.inline-vote-ballot-label {
+  display: inline-block;
+  width: 2.8em;
+  color: var(--tertiary);
+}
+
+/* A closed vote is a one-line result summary; the full row-by-row review lives behind expand. */
+.inline-vote-result-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding: 2px 3px 5px;
+}
+.inline-vote-result-summary-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--secondary);
+  font-size: var(--text-footnote);
+}
+.inline-vote-result-summary-item.consensus { color: var(--added); }
+.inline-vote-result-summary-count {
+  color: var(--text);
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Outcomes are quiet semantic notes rather than another competing badge. */
+.inline-vote-outcome {
+  gap: 4px;
+  padding: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--secondary);
+}
+.inline-vote-outcome.consensus {
+  background: transparent;
+  color: var(--added);
+}
+
+@media (max-width: 620px) {
+  .inline-vote-ballot-grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+
+.inline-vote-outcome-dot {
+  display: inline-block;
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+
+/* Numbered ballot matrix: compare the room's choices without repeating conclusion text. */
+.inline-vote-item-number {
+  margin-right: 4px;
+  color: var(--tertiary);
+  font-size: .78em;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.inline-vote-ballot-table {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.inline-vote-ballot-table-head,
+.inline-vote-ballot-row {
+  display: grid;
+  grid-template-columns: minmax(128px, 0.9fr) 54px minmax(170px, 1.5fr);
+  align-items: center;
+  gap: 8px;
+}
+.inline-vote-ballot-table-head {
+  min-height: 21px;
+  padding-inline: 5px;
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+}
+.inline-vote-ballot-row {
+  min-height: 36px;
+  padding: 5px;
+  border-radius: 8px;
+}
+.inline-vote-ballot-row:nth-child(odd) {
+  background: color-mix(in srgb, var(--background) 54%, transparent);
+}
+.inline-vote-ballot-voter {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.inline-vote-ballot-cell,
+.inline-vote-external-votes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+.inline-vote-ballot-ref {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 25px;
+  height: 21px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--field) 84%, transparent);
+  color: var(--secondary);
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: help;
+}
+.inline-vote-ballot-ref:hover {
+  color: var(--text);
+  background: var(--field);
+}
+.inline-vote-ballot-note {
+  padding: 0 5px 1px;
+}
+
+@media (max-width: 620px) {
+  .inline-vote-ballot-table-head,
+  .inline-vote-ballot-row {
+    grid-template-columns: minmax(78px, 1fr) 35px minmax(96px, 1.2fr);
+    gap: 4px;
+  }
+  .inline-vote-ballot-table-head { padding-inline: 3px; }
+  .inline-vote-ballot-row { padding-inline: 3px; }
+  .inline-vote-ballot-ref { min-width: 22px; padding-inline: 3px; }
+}
+
+
+/* Compact final-result list for the collapsed card. */
+.inline-vote-compact-results {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.inline-vote-compact-result {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 4px 5px;
+  border-radius: 7px;
+}
+.inline-vote-compact-result + .inline-vote-compact-result {
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+.inline-vote-compact-index {
+  color: var(--tertiary);
+  font-size: var(--text-footnote);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.inline-vote-compact-copy {
+  min-width: 0;
+}
+.inline-vote-compact-author,
+.inline-vote-compact-type {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  white-space: nowrap;
+  font-size: var(--text-footnote);
+}
+.inline-vote-compact-author {
+  max-width: 108px;
+  color: var(--secondary);
+}
+.inline-vote-compact-author > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.inline-vote-compact-type {
+  color: var(--secondary);
+}
+.inline-vote-compact-type.consensus { color: var(--added); }
+
+/* A first-round consensus is a selected conclusion, shown by its outline. */
+.inline-vote-history-item.consensus .inline-vote-timeline-bubble,
+.inline-vote-result-item.consensus .inline-vote-result-copy {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--added) 68%, transparent);
+}
+
+/* Keep the compact activity labels on the same optical center line. */
+.inline-vote-item-actions { align-items: center; }
+.inline-vote-support,
+.inline-vote-signal-button,
+.inline-vote-signal-count,
+.inline-vote-signal-label {
+  align-items: center;
+  line-height: 1;
+}
+.inline-vote-support-count,
+.inline-vote-signal-label {
+  display: inline-flex;
+  height: 100%;
+}
+
+/* Second-round ballots retain the compact numbered matrix and add context tags. */
+.inline-vote-round-supplements {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 5px 4px;
+}
+.inline-vote-round-supplement {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  min-height: 20px;
+  padding: 1px 6px 1px 4px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--field) 72%, transparent);
+  color: var(--secondary);
+  font-size: var(--text-footnote);
+  cursor: help;
+}
+.inline-vote-round-supplement:hover { color: var(--text); background: var(--field); }
+.inline-vote-round-supplement.reply { color: var(--tertiary); }
+
+@media (max-width: 620px) {
+  .inline-vote-compact-result {
+    grid-template-columns: 20px minmax(0, 1fr) auto auto;
+    gap: 4px;
+  }
+  .inline-vote-compact-author { max-width: 84px; }
+}
+
+/* Group-scoped permission requests stay inline with the message that asked for a vote. */
+.voting-permission-row { padding: 10px 0 4px; }
+.voting-permission-card {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 12px 13px;
+  border: 1px solid color-mix(in srgb, var(--attention) 28%, var(--border));
+  border-radius: 14px;
+  background: color-mix(in srgb, var(--attention) 4%, var(--field));
+  box-shadow: 0 8px 24px color-mix(in srgb, var(--background) 24%, transparent);
+}
+.voting-permission-mark {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--attention) 10%, var(--field));
+  color: var(--attention);
+}
+.voting-permission-scope {
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 6px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+  color: var(--attention);
+  font-size: var(--text-caption);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.voting-permission-actions { justify-content: flex-end; margin-top: 3px; }
+
+.voting-access-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--field) 55%, transparent);
+}
+.voting-access-row {
+  min-width: 0;
+  padding: 5px 3px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+.voting-access-revoke {
+  flex: 0 0 auto;
+  min-width: 44px;
+  white-space: nowrap;
+}
+.voting-access-request {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 5px;
+  border-top: 1px solid color-mix(in srgb, var(--border) 62%, transparent);
+}
+
+@media (max-width: 620px) {
+  .voting-permission-card { padding: 10px; }
+  .voting-permission-actions { justify-content: stretch; }
+  .voting-permission-actions > * { flex: 1; }
+  .voting-access-row { flex-wrap: wrap; }
+}
+
