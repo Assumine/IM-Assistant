@@ -6,7 +6,7 @@ import sys
 from datetime import datetime, timezone
 from threading import Event, Lock, Thread
 from time import time
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from models import ModelError
 
@@ -91,7 +91,7 @@ class VotingSession:
             "phase_seconds": seconds, "created_at": utc(now), "token": 0, "status": "running",
             "submissions": {}, "items": {}, "rounds": {}, "challenges": [], "replies": [],
             "campaigns": [], "reports": [], "exits": [], "rejections": [], "result": None,
-            "discussion": discussion or [],
+            "discussion": discussion or [], "revision": 1,
         })
         session.move("submission", now)
         return session
@@ -111,7 +111,7 @@ class VotingSession:
 
     def move(self, phase, now, mode="collect"):
         self.d.update(phase=phase, mode=mode, token=self.d["token"] + 1,
-                      deadline=now + self.d["phase_seconds"], inputs={}, failures={})
+                      deadline=now + self.d["phase_seconds"], inputs={}, failures={}, working={}, received={})
 
     def actors(self):
         if self.d["status"] != "running":
@@ -226,8 +226,11 @@ class VotingSession:
         require(actor in self.actors() and actor not in self.d["inputs"] and now < self.d["deadline"],
                 "当前阶段已结束或已提交", 409)
         self.d["inputs"][actor] = self.validate(actor, value)
+        self.d.setdefault("working", {}).pop(actor, None)
+        self.d.setdefault("received", {})[actor] = utc(now)
 
     def fail(self, actor, reason, now):
+        self.d.setdefault("working", {}).pop(actor, None)
         self.d["failures"][actor] = self.d["failures"].get(actor, 0) + 1
         self.d["rejections"].append({"phase": self.phase, "mode": self.d["mode"], "actor_id": actor,
                                      "reason": reason, "at": utc(now)})
@@ -236,10 +239,13 @@ class VotingSession:
         changed = False
         while self.d["status"] == "running":
             actors = self.actors()
-            if now < self.d["deadline"] and any(
-                actor not in self.d["inputs"] and self.d["failures"].get(actor, 0) < 2 for actor in actors
-            ):
+            outstanding = [actor for actor in actors if actor not in self.d["inputs"]
+                           and self.d["failures"].get(actor, 0) < 2]
+            if outstanding and now < self.d["deadline"]:
                 break
+            for actor in outstanding:
+                self.d["rejections"].append({"phase": self.phase, "mode": self.d["mode"], "actor_id": actor,
+                                             "reason": "阶段超时，未收到有效提交", "at": utc(now)})
             self.close_stage(now)
             changed = True
         return changed
@@ -258,54 +264,80 @@ class VotingSession:
                 report["status"] = "dismissed"
                 self.next_report_or_phase(now)
             return
+        if phase.startswith("ballot"):
+            self.count_round(phase[-1], actions)
+        else:
+            self.d.update(self.stage_content(closing=True))
+        if phase.endswith("_review"):
+            self.next_report_or_phase(now)
+        else:
+            self.next_phase(now)
+
+    def stage_content(self, *, closing=False):
+        """Project accepted entries without advancing the protocol or changing a participant's prompt."""
+        actions = self.d["inputs"]
+        received = self.d.get("received", {})
+        phase = self.phase
+        actors = [a for a in self.participants if closing or a in actions]
+
+        def entry_id(actor, slot=0):
+            # Re-reading a preview and closing its stage must refer to the very same entry.
+            return uuid5(NAMESPACE_URL, f"vote/{self.d['id']}/{self.d['token']}/{actor}/{slot}").hex
+
+        def entry(actor, index, row):
+            return {"id": entry_id(actor, index), "author_id": actor, "submitted_at": received.get(actor), **row}
+
+        if self.d["mode"] == "report_votes":
+            votes = {actor: row["agree"] for actor, row in actions.items()}
+            return {"reports": [{**report, "votes": votes} if report is self.panel else report
+                                for report in self.d["reports"]]}
         if phase == "submission":
-            for actor in self.participants:
+            items, submissions = {}, {}
+            for actor in actors:
                 action = actions.get(actor)
                 slots = [None] * 5
                 for index, text in enumerate(action["slots"] if action else []):
                     if text:
-                        item = {"id": uuid4().hex, "author_id": actor, "text": text, "slot": index + 1, "state": "active"}
-                        self.d["items"][item["id"]] = item
-                        slots[index] = item["id"]
-                self.d["submissions"][actor] = {"slots": slots, "status": "submitted" if action else "missing"}
-        elif phase.startswith("abstention"):
-            self.d["rounds"][phase[-1]] = {"declarations": {actor: actions.get(actor, {}).get("participate")
-                                                          for actor in self.participants}}
-        elif phase.startswith("ballot"):
-            self.count_round(phase[-1], actions)
-        elif phase == "challenge":
-            self.d["challenges"] = [self.public_entry(actor, row) for actor in self.participants
-                                     for row in actions.get(actor, {}).get("challenges", [])]
-        elif phase == "reply":
-            for actor in self.participants:
+                        key = entry_id(actor, index)
+                        items[key] = {"id": key, "author_id": actor, "text": text, "slot": index + 1, "state": "active"}
+                        slots[index] = key
+                submissions[actor] = {"slots": slots, "status": "submitted" if action else "missing"}
+            return {"items": items, "submissions": submissions}
+        if phase.startswith("abstention"):
+            declarations = {actor: actions.get(actor, {}).get("participate") for actor in actors}
+            return {"rounds": {**self.d["rounds"], phase[-1]: {"declarations": declarations}}}
+        if phase.startswith("ballot"):
+            number = phase[-1]
+            counts = self.tally(actions)
+            current = {**self.d["rounds"][number], "submitted_ballots": dict(actions), "provisional_counts": counts}
+            return {"rounds": {**self.d["rounds"], number: current}}
+        if phase == "challenge":
+            return {"challenges": [entry(actor, i, row) for actor in actors
+                                   for i, row in enumerate(actions.get(actor, {}).get("challenges", []))]}
+        if phase == "reply":
+            rows = []
+            for actor in actors:
                 replies = {row["item_id"]: row for row in actions.get(actor, {}).get("replies", [])}
-                for item_id in sorted(self.reply_targets(actor)):
+                for i, item_id in enumerate(sorted(self.reply_targets(actor))):
                     row = replies.get(item_id, {"item_id": item_id, "unanswered": True})
-                    self.d["replies"].append(self.public_entry(actor, row))
-        elif phase == "campaign":
-            for actor in self.participants:
-                action = actions.get(actor, {})
-                campaign = action.get("campaign")
-                if campaign and campaign["item_id"] in self.campaign_choices(actor):
-                    self.d["campaigns"].append(self.public_entry(actor, campaign))
-        else:
-            for actor in self.participants:
-                choice = actions.get(actor, {}).get("report")
-                if choice:
-                    source = self.report_sources(actor)[choice["source_id"]]
-                    self.d["reports"].append({
-                        "id": uuid4().hex, "reporter_id": actor, "accused_id": source["author_id"],
-                        "phase": phase.removesuffix("_review"), "clause": choice["clause"],
-                        "clause_text": CLAUSES[phase.removesuffix("_review")][choice["clause"]],
-                        "original": source, "status": "pending", "filed_at": utc(now),
-                    })
-            self.next_report_or_phase(now)
-            return
-        self.next_phase(now)
-
-    @staticmethod
-    def public_entry(actor, row):
-        return {"id": uuid4().hex, "author_id": actor, **row}
+                    rows.append(entry(actor, i, row))
+            return {"replies": rows}
+        if phase == "campaign":
+            return {"campaigns": [entry(actor, 0, row) for actor in actors
+                                  if (row := actions.get(actor, {}).get("campaign"))
+                                  and row["item_id"] in self.campaign_choices(actor)]}
+        reports = list(self.d["reports"])
+        for actor in actors:
+            choice = actions.get(actor, {}).get("report")
+            if choice:
+                source = self.report_sources(actor)[choice["source_id"]]
+                reports.append({
+                    "id": entry_id(actor), "reporter_id": actor, "accused_id": source["author_id"],
+                    "phase": phase.removesuffix("_review"), "clause": choice["clause"],
+                    "clause_text": CLAUSES[phase.removesuffix("_review")][choice["clause"]],
+                    "original": source, "status": "pending", "filed_at": received.get(actor),
+                })
+        return {"reports": reports}
 
     def next_phase(self, now):
         phase = PHASES[PHASES.index(self.phase) + 1]
@@ -335,6 +367,17 @@ class VotingSession:
         self.next_report_or_phase(now)
         self.advance(now)
 
+    def tally(self, ballots):
+        """The live tally is untrimmed. Only count_round may award or lock a result."""
+        stats = {}
+        for item_id, item in self.d["items"].items():
+            if item["state"] != "active":
+                continue
+            self_vote = ballots.get(item["author_id"], {}).get("self_vote") == item_id
+            external = sum(item_id in ballot["external_votes"] for ballot in ballots.values())
+            stats[item_id] = {"self": self_vote, "external": external, "total": int(self_vote) + external}
+        return stats
+
     def count_round(self, number, ballots):
         round_data = self.d["rounds"][number]
         v = len(ballots)
@@ -342,19 +385,13 @@ class VotingSession:
         effective_ballots = {actor: {"self_vote": ballot["self_vote"],
                                      "external_votes": ballot["external_votes"][:external_limit]}
                              for actor, ballot in ballots.items()}
-        stats = {}
-        for item_id, item in self.d["items"].items():
-            if item["state"] != "active":
-                continue
-            self_vote = effective_ballots.get(item["author_id"], {}).get("self_vote") == item_id
-            external = sum(item_id in ballot["external_votes"] for ballot in effective_ballots.values())
-            total = int(self_vote) + external
-            consensus = v >= 3 and self_vote and external == v - 1
-            common = not consensus and total == v - 1 and external >= 1
-            stats[item_id] = {"self": self_vote, "external": external, "total": total,
-                              "consensus": consensus, "common_priority": common, "v": v, "round": int(number)}
+        stats = self.tally(effective_ballots)
+        for item_id, row in stats.items():
+            consensus = v >= 3 and row["self"] and row["external"] == v - 1
+            common = not consensus and row["total"] == v - 1 and row["external"] >= 1
+            row.update(consensus=consensus, common_priority=common, v=v, round=int(number))
             if consensus:
-                item.update(state="locked", locked_round=int(number))
+                self.d["items"][item_id].update(state="locked", locked_round=int(number))
         abstentions = {}
         for actor, declared in round_data["declarations"].items():
             if actor not in ballots:
@@ -411,7 +448,7 @@ class VotingSession:
         return {key: round_data[key] for key in keys if key in round_data}
 
     def stage(self):
-        """Safe per-phase progress for the live model cards. Never exposes submitted text or ballots."""
+        """Shared participation metadata, independent of any actor's answers."""
         status = self.d["status"]
         mode = self.d["mode"]
         if status == "running":
@@ -436,23 +473,69 @@ class VotingSession:
                 "report_id": self.panel["id"] if self.panel and (
                     mode == "report_votes" or status == "awaiting_human") else None}
 
-    def public(self):
-        private = {"inputs", "failures", "token", "participants", "items", "rounds", "deadline", "rejections", "discussion"}
-        data = {key: value for key, value in self.d.items() if key not in private}
+    def summary(self):
         stage = self.stage()
-        data.update(participants=[{key: bot[key] for key in ("id", "name", "model_id")} for bot in self.d["participants"]],
-                    items=list(self.d["items"].values()), submitted_item_count=len(self.d["items"]),
-                    rounds={number: self.public_round(round_data) for number, round_data in self.d["rounds"].items()},
-                    result=self.public_result(), exits=self.d.get("exits", []),
-                    deadline=utc(self.d["deadline"]), stage=stage,
+        keys = ("id", "group_id", "topic", "phase", "mode", "status", "created_at",
+                "source_message_id", "initiator_bot_id", "revision")
+        data = {key: self.d[key] for key in keys if key in self.d}
+        count = len(self.d["items"])
+        if self.phase == "submission":
+            count = sum(bool(slot) for row in self.d["inputs"].values() for slot in row["slots"])
+        data.update(participants=[{key: bot[key] for key in ("id", "name", "model_id")}
+                                  for bot in self.d["participants"]],
+                    submitted_item_count=count, deadline=utc(self.d["deadline"]), stage=stage,
                     progress={"expected": len(stage["actors"]), "submitted": len(stage["completed"])},
                     pending_report_id=self.panel["id"] if self.d["status"] == "awaiting_human" else None)
-        if self.phase.startswith("abstention"):
-            data["rounds"][self.phase[-1]] = {"declarations": {actor: row["participate"]
-                                                              for actor, row in self.d["inputs"].items()}}
-        if self.d["status"] == "complete":
-            data["rejections"] = self.d["rejections"]
         return data
+
+    def model_view(self):
+        """Group chat context is limited to settled contributions and aggregate ballot results."""
+        data = self.summary()
+        for key in ("submissions", "challenges", "replies", "campaigns", "reports", "completed_at", "phase_seconds"):
+            if key in self.d:
+                data[key] = self.d[key]
+        data.update(items=list(self.d["items"].values()), submitted_item_count=len(self.d["items"]),
+                    rounds={number: self.public_round(row) for number, row in self.d["rounds"].items()},
+                    result=self.public_result(), exits=self.d.get("exits", []))
+        return data
+
+    def public(self):
+        """Operator-only snapshot. Keep both the in-flight view and individual votes out of prompts."""
+        data = self.model_view()
+        data["rounds"] = dict(self.d["rounds"])
+        if self.d["status"] == "running":
+            preview = self.stage_content()
+            if "items" in preview:
+                preview["items"] = list(preview["items"].values())
+                preview["submitted_item_count"] = len(preview["items"])
+            data.update(preview)
+        data["rejections"] = list(self.d["rejections"])
+        data["activity"] = self.activity(data["stage"])
+        return data
+
+    def activity(self, stage):
+        rows = {}
+        for actor in stage["actors"]:
+            failures = stage["failures"].get(actor, 0)
+            started = self.d.get("working", {}).get(actor)
+            if actor in stage["completed"]:
+                state = "completed"
+            elif failures >= 2:
+                state = "failed"
+            elif started:
+                state = "retrying" if failures else "running"
+            else:
+                state = "queued"
+            row = {"state": state, "attempt": failures + int(state in {"running", "retrying", "completed"})}
+            if started:
+                row["started_at"] = started
+            if actor in self.d.get("received", {}):
+                row["submitted_at"] = self.d["received"][actor]
+            if failures:
+                row["reason"] = next((r["reason"] for r in reversed(self.d["rejections"])
+                                      if r["actor_id"] == actor), "")
+            rows[actor] = row
+        return rows
 
     def prompt(self, actor):
         context = {"topic": self.d["topic"], "group_id": self.d["group_id"], "actor_id": actor, "phase": self.phase,
@@ -519,6 +602,9 @@ class Voting:
         self.stopping = Event()
         self.running_jobs = set()
         self.jobs_lock = Lock()
+        self.index_revision = uuid4().hex
+        self.watch_lock = Lock()
+        self.watchers = {}
         with self.workspace.transaction(write=True) as db:
             db.execute("""CREATE TABLE IF NOT EXISTS voting_sessions (
                 id TEXT PRIMARY KEY, group_id TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL
@@ -638,8 +724,10 @@ class Voting:
                            "created_at": utc(time()), "bot_ids": [bot["id"] for bot in bots]}
                 db.execute("INSERT INTO voting_permission_requests VALUES (?, ?, ?, ?, ?)",
                            (request["id"], group_id, initiator_bot_id, source_message_id, json.dumps(request)))
-                return {"status": "approval_required", "request_id": request["id"], "topic": topic}
-            session = self.insert_session(db, group_id, topic, bots, seconds, roster, source, initiator_bot_id)
+                session = {"status": "approval_required", "request_id": request["id"], "topic": topic}
+            else:
+                session = self.insert_session(db, group_id, topic, bots, seconds, roster, source, initiator_bot_id)
+        self.index_revision = uuid4().hex
         self.signal.set()
         return session
 
@@ -679,6 +767,7 @@ class Voting:
                 request["session_id"] = session["id"]
             request.update(status=decided, decided_at=utc(time()))
             db.execute("UPDATE voting_permission_requests SET payload=? WHERE id=?", (json.dumps(request), request_id))
+        self.index_revision = uuid4().hex
         if session:
             self.signal.set()
         return {"request": request, "session": session}
@@ -687,6 +776,7 @@ class Voting:
         with self.workspace.transaction(write=True) as db:
             self.group_roster(db, group_id)
             db.execute("DELETE FROM voting_permissions WHERE group_id=? AND bot_id=?", (group_id, bot_id))
+        self.index_revision = uuid4().hex
         return {"group_id": group_id, "bot_id": bot_id, "granted": False}
 
     @staticmethod
@@ -697,12 +787,43 @@ class Voting:
 
     @staticmethod
     def save(db, session):
+        session.d["revision"] = session.d.get("revision", 0) + 1
         db.execute("UPDATE voting_sessions SET status=?, payload=? WHERE id=?",
                    (session.d["status"], json.dumps(session.d), session.d["id"]))
 
-    def get(self, session_id):
-        with self.workspace.transaction() as db:
-            return self.read(db, session_id).public()
+    def notify(self, session_id, *, index=False):
+        """Notify only after commit. A watcher always reads the authoritative version from SQLite."""
+        if index:
+            self.index_revision = uuid4().hex
+        with self.watch_lock:
+            for changed in self.watchers.pop(session_id, ()):
+                changed.set()
+
+    def get(self, session_id, after=None, *, timeout=10):
+        if after is None:
+            with self.workspace.transaction() as db:
+                return self.read(db, session_id).public()
+        # Subscribe before reading to cover a commit between the initial read and the wait.
+        # No SQLite transaction or scheduler lock stays open during this wait.
+        changed = Event()
+        with self.watch_lock:
+            self.watchers.setdefault(session_id, set()).add(changed)
+        try:
+            with self.workspace.transaction() as db:
+                session = self.read(db, session_id)
+            if session.d.get("revision", 0) == after and session.d["status"] != "complete":
+                if not self.stopping.is_set() and not changed.wait(timeout):
+                    return {"unchanged": True}
+                with self.workspace.transaction() as db:
+                    session = self.read(db, session_id)
+            return session.public()
+        finally:
+            with self.watch_lock:
+                waiting = self.watchers.get(session_id)
+                if waiting is not None:
+                    waiting.discard(changed)
+                    if not waiting:
+                        self.watchers.pop(session_id)
 
     def export(self, session_id):
         result = self.get(session_id)
@@ -715,11 +836,7 @@ class Voting:
                 rows = db.execute("SELECT payload FROM voting_sessions WHERE status='awaiting_human' ORDER BY rowid DESC")
             else:
                 rows = db.execute("SELECT payload FROM voting_sessions WHERE group_id=? ORDER BY rowid DESC", (group_id,))
-            keys = ("id", "group_id", "topic", "participants", "phase", "mode", "status", "deadline",
-                    "stage", "progress", "pending_report_id", "created_at", "source_message_id", "initiator_bot_id",
-                    "submitted_item_count")
-            return {"sessions": [{key: view[key] for key in keys if key in view}
-                                 for row in rows for view in [VotingSession(json.loads(row[0])).public()]]}
+            return {"sessions": [VotingSession(json.loads(row[0])).summary() for row in rows]}
 
     def decide(self, session_id, report_id, payload):
         fields(payload, ("violation",), ("reason",))
@@ -729,6 +846,7 @@ class Voting:
             session = self.read(db, session_id)
             session.decide(report_id, violation, reason, time())
             self.save(db, session)
+        self.notify(session_id, index=True)
         self.signal.set()
         return session.public()
 
@@ -739,6 +857,10 @@ class Voting:
     def close(self):
         self.stopping.set()
         self.signal.set()
+        with self.watch_lock:
+            for waiting in self.watchers.values():
+                for changed in waiting:
+                    changed.set()
         self.worker.join(timeout=2)
 
     def run(self):
@@ -755,28 +877,64 @@ class Voting:
             ids = [row[0] for row in db.execute("SELECT id FROM voting_sessions WHERE status='running' ORDER BY rowid")]
         for session_id in ids:
             with self.jobs_lock:
+                jobs = []
                 with self.workspace.transaction(write=True) as db:
                     session = self.read(db, session_id)
-                    if session.advance(time()):
+                    if session.d["status"] != "running":
+                        continue
+                    now = time()
+                    changed = session.advance(now)
+                    actors = session.actors()
+                    working = session.d.setdefault("working", {})
+                    for bot in session.d["participants"]:
+                        actor = bot["id"]
+                        if actor not in actors or actor in session.d["inputs"] or session.d["failures"].get(actor, 0) >= 2:
+                            continue
+                        key = (session_id, session.d["token"], actor)
+                        if key in self.running_jobs:
+                            continue
+                        # Claims from a previous server process are no longer running.
+                        if actor in working:
+                            del working[actor]
+                            changed = True
+                        if len(self.running_jobs) + len(jobs) >= 32 or self.stopping.is_set():
+                            continue
+                        working[actor] = utc(now)
+                        jobs.append((key, bot, session.prompt(actor), session.d["deadline"]))
+                    if changed or jobs:
                         self.save(db, session)
-                actors = session.actors()
-                for bot in session.d["participants"]:
-                    actor = bot["id"]
-                    if actor not in actors or actor in session.d["inputs"] or session.d["failures"].get(actor, 0) >= 2:
-                        continue
-                    key = (session_id, session.d["token"], actor)
-                    if key in self.running_jobs or len(self.running_jobs) >= 32 or self.stopping.is_set():
-                        continue
-                    job = Thread(target=self.work, args=(key, bot, session.prompt(actor), session.d["deadline"]), daemon=True)
+                if changed or jobs:
+                    self.notify(session_id, index=session.d["status"] != "running")
+                for args in jobs:
+                    key = args[0]
                     self.running_jobs.add(key)
                     try:
-                        job.start()
+                        Thread(target=self.work, args=args, daemon=True).start()
                     except RuntimeError:
-                        self.running_jobs.remove(key)
-                        raise
+                        self.running_jobs.discard(key)
+                        self.receive(key, None, "未能启动模型请求")
+                        self.signal.set()
+
+    def receive(self, key, value, failure):
+        session_id, token, actor = key
+        with self.workspace.transaction(write=True) as db:
+            session = self.read(db, session_id)
+            now = time()
+            if (session.d["status"] != "running" or session.d["token"] != token or
+                    actor in session.d["inputs"] or now >= session.d["deadline"]):
+                return
+            if not failure:
+                try:
+                    session.record(actor, value, now)
+                except VoteError as error:
+                    failure = str(error)
+            if failure:
+                session.fail(actor, failure, now)
+            session.advance(now)
+            self.save(db, session)
+        self.notify(session_id, index=session.d["status"] != "running")
 
     def work(self, key, bot, prompt, deadline):
-        session_id, token, actor = key
         try:
             remaining = deadline - time()
             if remaining <= 0:
@@ -794,20 +952,7 @@ class Voting:
             except Exception as error:
                 print(f"投票模型请求失败：{type(error).__name__}", file=sys.stderr)
                 failure = "模型调用失败"
-            with self.workspace.transaction(write=True) as db:
-                session = self.read(db, session_id)
-                now = time()
-                if session.d["status"] != "running" or session.d["token"] != token or actor in session.d["inputs"] or now >= deadline:
-                    return
-                if not failure:
-                    try:
-                        session.record(actor, value, now)
-                    except VoteError as error:
-                        failure = str(error)
-                if failure:
-                    session.fail(actor, failure, now)
-                session.advance(now)
-                self.save(db, session)
+            self.receive(key, value, failure)
         except Exception as error:
             print(f"投票模型任务失败：{type(error).__name__}", file=sys.stderr)
         finally:

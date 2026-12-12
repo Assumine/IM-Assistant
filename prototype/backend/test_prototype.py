@@ -3,6 +3,7 @@ import gzip
 import json
 import sqlite3
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing, contextmanager
@@ -24,7 +25,8 @@ def test_seed():
     return {
         "bots": [
             {"id": "planner", "name": "方案助手", "kind": "permanent", "group_id": None,
-             "model_id": "demo-planner", "instructions": "", "device_id": "pc-work", "approval_mode": "ask"},
+             "model_id": "demo-planner", "instructions": "", "device_id": "pc-work", "approval_mode": "ask",
+             "capabilities": ["threads.manage", "workflows.manage", "sandbox.exec", "models.read"]},
             {"id": "reviewer", "name": "复核助手", "kind": "permanent", "group_id": None,
              "model_id": "demo-reviewer", "instructions": "", "device_id": "pc-read", "approval_mode": "auto"},
         ],
@@ -68,6 +70,8 @@ class PrototypeTests(unittest.TestCase):
         self.root = Path(self.resources.enter_context(tempfile.TemporaryDirectory()))
         self.received = []
         received = self.received
+        self.provider_messages = []
+        responses = self.provider_messages
 
         class Provider(BaseHTTPRequestHandler):
             def log_message(self, *args):
@@ -77,7 +81,8 @@ class PrototypeTests(unittest.TestCase):
                 received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
                 self.send_response(200)
                 self.end_headers()
-                self.wfile.write(b'{"choices":[{"message":{"content":"model response"}}]}')
+                message = responses.pop(0) if responses else {"content": "model response"}
+                self.wfile.write(json.dumps({"choices": [{"message": message}]}).encode())
 
             def do_GET(self):
                 received.append((self.path, None))
@@ -173,6 +178,43 @@ class PrototypeTests(unittest.TestCase):
         self.assertNotIn("group_id", system)
         self.assertNotIn(first, system)
         self.assertNotIn(second, system)
+
+    def test_research_http_model_plans_executes_reviews_and_delivers_once(self):
+        for module in ("threads", "workflows"):
+            self.call("POST", "/api/module-grants/" + module, {"approved": True})
+        bot = self.call("POST", "/api/bots", {"name": "物流复核", "model_id": "live-model",
+                                              "research_enabled": True, "capabilities": []})
+        chat = self.call("POST", f"/api/bots/{bot['id']}/direct", {})["id"]
+
+        def tool_call(name, args):
+            return {"role": "assistant", "content": None, "tool_calls": [
+                {"type": "function", "id": name, "function": {"name": name, "arguments": json.dumps(args)}}]}
+
+        self.provider_messages.extend([
+            tool_call("research_paths", {}),
+            tool_call("research_start", {"goal": "清点", "plan": ["核对记录"], "acceptance": "给出数量",
+                                         "input": "数量", "method": "提取{{input}}", "title": "箱数提取"}),
+            {"content": "23 箱"},
+            {"content": json.dumps({"approved": True, "summary": "共 23 箱", "evidence": ["23 箱"]})},
+        ])
+        key = "research-http-0001"
+        for _ in range(2):
+            self.send(chat, "请研究记录中的数量，今天到货 23 箱", message_id=key)
+        for _ in range(100):
+            state = self.call("GET", "/api/state")
+            if state["tasks"] and state["tasks"][0]["status"] in ("completed", "failed"):
+                break
+            time.sleep(0.03)
+        self.assertEqual([t["status"] for t in state["tasks"]], ["completed"])
+        replies = [m for m in state["messages"] if m["reply_to"] == key]
+        self.assertEqual([m["conversation_id"] for m in replies], [chat, chat])
+        self.assertIn("已开始研究", replies[0]["text"])
+        self.assertIn("共 23 箱", replies[1]["text"])
+        self.assertEqual(len(self.received), 4)
+        for i, (_, body) in enumerate(self.received):
+            tools = {t["function"]["name"] for t in body.get("tools", [])}
+            self.assertEqual(tools, {"research_paths", "research_start"} if i < 2 else set())
+        self.assertIn("提取数量", self.received[2][1]["messages"][-1]["content"])
 
     def test_message_reactions_persist_and_can_be_retried(self):
         message_id = self.send("welcome", "保存回应")["message"]["id"]
@@ -567,6 +609,54 @@ class PrototypeTests(unittest.TestCase):
         self.assertTrue(any("清除后的新问题" in str(message.get("content")) for message in model_messages))
 
 
+    def test_workflow_http_retry_dispatches_to_provider_once_and_syncs_result(self):
+        self.call("POST", "/api/module-grants/workflows", {"approved": True})
+        bot = self.call("POST", "/api/bots", {"name": "测试执行器"})
+        canvas = {"nodes": [
+            {"id": "prompt", "kind": "prompt", "fields": {"text": "original input"}},
+            {"id": "gate", "kind": "condition", "fields": {"op": "equals", "value": "original input"}},
+            {"id": "worker", "kind": "agent", "fields": {"botId": bot["id"]}},
+            {"id": "wrong", "kind": "approval"},
+            {"id": "result", "kind": "output"},
+        ], "edges": [
+            {"from": "prompt", "to": "gate"}, {"from": "gate", "to": "worker", "branch": "yes"},
+            {"from": "gate", "to": "wrong", "branch": "no"}, {"from": "worker", "to": "result"},
+        ]}
+        workflow = self.call("POST", "/api/workflows", {"graph": canvas})["workflow"]
+        url = f"/api/workflows/{workflow['id']}/runs"
+        with ThreadPoolExecutor(4) as pool:
+            starts = list(pool.map(lambda _: self.call("POST", url, {"requestId": "repeat"})["run"], range(4)))
+        self.assertEqual(len({s["id"] for s in starts}), 1)
+        run_id = starts[0]["id"]
+
+        def settled():
+            for _ in range(100):
+                run = self.call("GET", f"/api/workflow-runs/{run_id}")["run"]
+                if run["status"] != "running":
+                    return run
+                time.sleep(0.03)
+            self.fail("工作流未结束")
+
+        failed = settled()
+        self.assertEqual(failed["status"], "failed")
+        self.assertEqual(failed["steps"][-1]["nodeId"], "worker")
+        self.call("PATCH", f"/api/bots/{bot['id']}", {"model_id": "live-model"})
+        initial = self.call("GET", "/api/state?view=sync")
+        retry = f"/api/workflow-steps/{failed['steps'][-1]['id']}/retry"
+        self.assertEqual(self.call("POST", retry, {})["step"]["attempt"], 2)
+        self.call("POST", retry, {}, expected=409)
+        final = settled()
+        self.assertEqual(final["status"], "done")
+        self.assertEqual(final["steps"][-1]["input"], "model response")
+        self.assertEqual(self.call("POST", url, {"requestId": "repeat"})["run"], final)
+        self.assertEqual(len(self.call("GET", url)["runs"]), 1)
+        self.assertEqual(len(self.received), 1)
+        self.assertEqual(self.received[0][1]["messages"][-1]["content"], "original input")
+        sync = self.call("GET", f"/api/sync?after={initial['message_revision']}&state_version={initial['state_version']}")
+        self.assertEqual(sync["state"]["workflowActivity"][workflow["id"]],
+                         {"runId": run_id, "stepId": final["steps"][-1]["id"], "status": "done"})
+        self.assertNotIn("original input", json.dumps(sync))
+
     def test_workflow_agent_node_runs_with_real_model_chain(self):
         self.call("POST", "/api/module-grants/workflows", {"approved": True})
         graph = {"nodes": [
@@ -669,19 +759,88 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual([reply["bot_id"] for reply in sent["replies"]], ["planner"])
         self.assertEqual(self.call("GET", "/api/state")["botActivity"], {})
 
+    def test_sandbox_operator_api_and_chat_tool_share_the_same_queue(self):
+        self.call("POST", "/api/sandbox/exec", {"command": "pwd"}, expected=404)
+        tool = "/api/bots/planner/agent-tools"
+        self.call("POST", tool, {"tool": "sandbox_exec", "arguments": {"command": "pwd"}}, expected=403)
+        self.call("PATCH", "/api/bots/planner", {"model_id": "live-model"})
+        made = self.call("POST", tool, {"tool": "sandbox_exec", "arguments": {
+            "action": "create", "path": "note.md", "content": "原始记录"}})["result"]
+        self.provider_messages.append({"content": "", "tool_calls": [{"id": "call-1", "type": "function",
+            "function": {"name": "sandbox_exec", "arguments": json.dumps({
+                "action": "overwrite", "path": "note.md", "revision": made["revision"], "content": "新记录"})}}]})
+        result = self.send("welcome", "更新文件", invoke_bots=True, bot_ids=["planner"])
+        self.assertIn("等待审批", result["replies"][0]["text"])
+        self.assertEqual(len(self.received), 1)
+        self.assertNotIn("新记录", str(result))
+        entry = self.call("GET", "/api/sandbox")["pending"][0]
+        self.assertEqual((entry["botId"], entry["modelId"]), ("planner", "live-model"))
+        route = "/api/sandbox/requests/" + entry["id"]
+        detail = self.call("GET", route)
+        self.assertEqual((detail["before"], detail["after"]), ("原始记录", "新记录"))
+        payload = {"digest": detail["digest"], "approved": True}
+        self.call("POST", route + "/decision", {**payload, "bot_id": "reviewer"}, expected=400)
+        self.assertEqual(self.call("POST", route + "/decision", payload)["status"], "executed")
+        self.call("POST", route + "/decision", payload, expected=409)
+        read = self.call("POST", tool, {"tool": "sandbox_exec", "arguments": {"action": "read", "path": "note.md"}})
+        self.assertEqual(read["result"]["content"], "新记录")
+        self.assertFalse(self.call("GET", "/api/sandbox")["pending"])
+
+    def test_sandbox_http_review_continues_in_original_chat_and_sync(self):
+        judge = self.models.create({"name": "审核", "model": "judge-model", "base_url": self.provider + "/v1"})
+        self.call("PATCH", "/api/bots/planner", {"model_id": "live-model", "sandbox_reviewers": [judge["id"]]})
+        operator = "/api/sandbox/files/planner"
+        self.call("POST", operator, {"action": "list", "bot_id": "reviewer"}, expected=400)
+        self.assertEqual(self.call("POST", operator, {"action": "list"}), {"files": []})
+        self.assertEqual(self.received, [])
+        self.provider_messages.extend([
+            {"tool_calls": [{"id": "file-1", "type": "function", "function": {"name": "sandbox_exec",
+                "arguments": json.dumps({"action": "create", "path": "plan.md", "content": "private-draft"})}}]},
+            {"content": '{"verdict":"review","reason":"uncertain"}'},
+            {"content": "核对已完成"},
+        ])
+        result = self.send("welcome", "记录计划", invoke_bots=True, bot_ids=["planner"])
+        message = result["replies"][0]
+        snapshot = self.workspace.snapshot(compact=True)
+        self.assertNotIn("private-draft", str(snapshot))
+        key = message["sandboxRequest"]
+        route = "/api/sandbox/requests/" + key
+        detail = self.call("GET", route)
+        self.assertEqual(detail["source"]["kind"], "chat")
+        self.assertEqual(detail["reviews"][0]["modelId"], judge["id"])
+        self.assertNotIn("tools", self.received[1][1])
+        self.assertNotIn("private-draft", str(self.received[1]))
+        self.assertNotIn("记录计划", str(self.received[1]))
+        self.call("POST", route + "/decision", {"digest": detail["digest"], "approved": True})
+        for _ in range(80):
+            sync = self.workspace.sync(snapshot["message_revision"], snapshot["state_version"])
+            if any(item["text"] == "核对已完成" for item in sync["messages"]):
+                break
+            time.sleep(.025)
+        self.assertEqual([item["text"] for item in sync["messages"]], ["方案助手 · 文件操作已执行", "核对已完成"])
+        notice, final = sync["messages"]
+        self.assertEqual(notice["id"], message["id"])
+        self.assertNotIn("sandboxRequest", notice)
+        self.assertEqual(final["reply_to"], result["message"]["id"])
+        self.assertEqual([body["model"] for _, body in self.received], ["example-model", "judge-model", "example-model"])
+        self.assertEqual(self.received[-1][1]["messages"][-1]["tool_call_id"], "file-1")
+        self.assertEqual(self.call("POST", operator, {"action": "read", "path": "plan.md"})["content"], "private-draft")
+
     def test_bot_activity_reports_processing_and_responding_around_tools(self):
         tool_entered = Event()
         tool_release = Event()
         responding_entered = Event()
         response_release = Event()
 
-        def execute_tool(bot_id, payload):
+        real_tool = self.workspace.execute_agent_tool
+
+        def execute_tool(bot_id, payload, **kwargs):
             tool_entered.set()
             self.assertTrue(tool_release.wait(3))
-            return {"ok": True, "stdout": "sandbox-ok", "exit_code": 0}
+            return real_tool(bot_id, payload, **kwargs)
 
         def tool_model(bot, history, tools, execute, instructions_extra="", should_stop=None):
-            execute("sandbox_exec", {"command": "echo sandbox-ok"})
+            self.assertEqual(execute("sandbox_exec", {"action": "list"})["result"]["files"], [])
             responding_entered.set()
             self.assertTrue(response_release.wait(3))
             return "工具结果正常"
@@ -711,7 +870,7 @@ class PrototypeTests(unittest.TestCase):
                     "id": f"call-{index}",
                     "function": {
                         "name": "sandbox_exec",
-                        "arguments": json.dumps({"command": f"echo step-{index}"}),
+                        "arguments": json.dumps({"action": "search", "query": f"step-{index}"}),
                     },
                 }],
                 "content": "",
@@ -723,11 +882,11 @@ class PrototypeTests(unittest.TestCase):
             {"model_id": "live-model", "instructions": ""},
             [{"role": "user", "content": "执行多步任务"}],
             [{"type": "function", "function": {"name": "sandbox_exec", "parameters": {"type": "object"}}}],
-            lambda name, arguments: executed.append(arguments["command"]) or {"ok": True},
+            lambda name, arguments: executed.append(arguments["query"]) or {"matches": []},
         )
         self.assertEqual(result, "全部完成")
         self.assertEqual(len(executed), tool_rounds)
-        self.assertEqual(executed[-1], f"echo step-{tool_rounds - 1}")
+        self.assertEqual(executed[-1], f"step-{tool_rounds - 1}")
 
     def test_discussion_mode_replies_in_order_and_starts_each_members_timer_on_its_turn(self):
         planner_entered = Event()

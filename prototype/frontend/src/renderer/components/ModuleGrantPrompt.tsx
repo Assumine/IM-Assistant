@@ -4,18 +4,19 @@ import { approveModuleGrant, onModuleGrantRequested, rejectModuleGrant, type Mod
 
 const COPY = {
   threads: {
-    title: '允许 Bot 使用 Threads？',
-    message: '批准后，Bot 可以创建、继续、停止和管理 Threads，并在服务端自主规划、执行任务。Threads 模块的批准会持续生效，之后不再询问。',
+    title: '允许当前工作区使用 Threads？',
+    message: '授权后，有任务权限的 Bot 可以管理自己的任务。开启自主研究的 Bot 会在任务中记录计划、进展和结果。此授权会保留。',
   },
   workflows: {
-    title: '允许 Bot 使用工作流？',
-    message: '批准后，Bot 可以创建、修改、运行、停止和删除工作流。工作流模块的授权与 Threads 独立，批准后会持续生效，之后不再询问。',
+    title: '允许当前工作区使用工作流？',
+    message: '开启自主研究的 Bot 可以复用、创建和执行研究路径。管理普通工作流需要单独的管理权限。此授权会保留。',
   },
 } as const
 
 /** One-time, persisted approval for the two modules a Bot may operate on its own. */
 export function ModuleGrantPrompt() {
   const [queue, setQueue] = useState<ModuleGrantRequest[]>([])
+  const [error, setError] = useState<string | null>(null)
   const current = queue[0] ?? null
 
   useEffect(() => onModuleGrantRequested((detail) => {
@@ -23,18 +24,23 @@ export function ModuleGrantPrompt() {
   }), [])
 
   const decision = (approved: boolean) => {
-    if (current) void (approved ? approveModuleGrant(current.module) : rejectModuleGrant(current.module))
+    if (!current) return
+    const request = approved ? approveModuleGrant(current.module) : rejectModuleGrant(current.module)
+    void request.catch((reason) => {
+      setError(reason instanceof Error ? reason.message : String(reason))
+      setQueue((items) => [current, ...items.filter((item) => item.module !== current.module)])
+    })
   }
 
   return (
     <Dialog
       open={current !== null}
       title={current ? COPY[current.module].title : ''}
-      message={current ? `${current.origin} 正在发起首次模块操作。\n\n${COPY[current.module].message}` : null}
+      message={current ? [error, `${current.origin} 正在申请授权。`, COPY[current.module].message].filter(Boolean).join('\n\n') : null}
       cancel="暂不授权"
       actions={[{ title: '允许并继续', action: () => decision(true) }]}
       onCancel={() => decision(false)}
-      onClose={() => setQueue((items) => items.slice(1))}
+      onClose={() => { setError(null); setQueue((items) => items.slice(1)) }}
     />
   )
 }

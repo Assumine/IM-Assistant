@@ -1,5 +1,5 @@
 import { edgeMidpoint, edgePath } from './edges'
-import { loopEdges, type Graph, type Point, type WorkflowStep } from './workflow'
+import { edgeStatus, loopEdges, type Graph, type Point, type WorkflowStep } from './workflow'
 import { Text } from '../../components/Text'
 
 export interface EdgeDraw {
@@ -16,8 +16,7 @@ export function edgeDraws(graph: Graph, anchors: Map<string, { inn: Point; outs:
     const from = anchors.get(edge.from)?.outs.get(edge.branch ?? '')
     const to = anchors.get(edge.to)?.inn
     if (!from || !to) return []
-    const step = steps.get(edge.from)
-    const status = step?.status === 'running' || step?.status === 'approval' ? 'running' : step?.status === 'done' ? 'done' : 'idle'
+    const status = edgeStatus(edge, steps)
     return [{ id: edge.id, from, to, status, loop: loops.has(edge.id) }]
   })
 }

@@ -1,12 +1,12 @@
 import { useEffect, useState } from 'react'
 import type { Bot } from '@shared/models'
-import { Button } from '../../components/Controls'
+import { Button, CardSection, ChoicePicker, Pill, ValueRow } from '../../components/Controls'
 import { Dialog } from '../../components/Overlay'
 import { HStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { useStore } from '../../store/context'
 import { getLatestPrototypeState } from '../../demo/local-host'
-import './prototype-inspector.css'
+import { SwitchRow } from '../bots/parts'
 
 interface Device {
   id: string
@@ -29,6 +29,7 @@ interface LocalBot {
   kind: 'permanent' | 'temporary'
   group_id: string | null
   manage_team?: boolean
+  research_model_id?: string | null
   capabilities?: string[]
 }
 
@@ -53,7 +54,8 @@ const CAPABILITY = {
 const TOOL_CAPABILITIES = {
   'threads.manage': 'Threads',
   'workflows.manage': '工作流',
-  'sandbox.exec': '服务端沙盒',
+  'research.manage': '自主研究',
+  'sandbox.exec': '独立文件沙盒',
   'bots.manage': '管理 Bot',
   'capabilities.manage': '分配能力',
   'models.read': '读取模型',
@@ -69,26 +71,30 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   const [notice, setNotice] = useState<string | null>(null)
   const [confirmClear, setConfirmClear] = useState(false)
   const [modelId, setModelId] = useState('')
+  const [research, setResearch] = useState(false)
   const [deviceId, setDeviceId] = useState('')
   const [approval, setApproval] = useState<LocalBot['approval_mode']>('ask')
   const localBot = state?.bots.find((item) => item.id === directId(bot.id)) ?? null
+  const active = !!localBot?.model_id && localBot.research_model_id === localBot.model_id
 
   async function hostCall<T>(method: string, body: Record<string, unknown> = {}) {
     const client = await store.ready()
     return client.call<T>(method, body)
   }
 
-  async function refresh() {
+  async function refresh(isCurrent: () => boolean = () => true) {
     try {
       const next = await hostCall<State>('prototypeState')
+      if (!isCurrent()) return
       setState(next)
       setError(null)
       const own = directId(bot.id)
       const current = next.bots.find((item) => item.id === own)
       if (current) {
-        setModelId((value) => current.model_id || value || next.models[0]?.id || '')
-        setDeviceId((value) => value || current.device_id || '')
-        setApproval((value) => value || current.approval_mode)
+        setModelId(current.model_id || '')
+        setResearch(!!current.model_id && current.research_model_id === current.model_id)
+        setDeviceId(current.device_id || '')
+        setApproval(current.approval_mode)
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
@@ -96,14 +102,14 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   }
 
   useEffect(() => {
+    let current = true
+    setResearch(false)
     setModelId('')
     setDeviceId('')
     setApproval('ask')
-    void refresh()
-  }, [bot.id])
-  useEffect(() => {
-    const timer = window.setInterval(() => void refresh(), 1800)
-    return () => window.clearInterval(timer)
+    setNotice(null)
+    void refresh(() => current)
+    return () => { current = false }
   }, [bot.id])
 
   async function run(label: string, operation: () => Promise<void>) {
@@ -139,79 +145,91 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   async function saveBot() {
     if (!localBot) return
     await run('save-bot', async () => {
-      await hostCall('updateBot', {
+      const changeGrant = research !== active || (research && modelId !== localBot.model_id)
+      const updated = await hostCall<{ bot: Bot }>('updateBot', {
         id: bot.id,
-        ...(modelId ? { model_id: modelId } : {}),
+        ...(modelId && modelId !== localBot.model_id ? { model_id: modelId } : {}),
+        ...(changeGrant ? { research_enabled: research } : {}),
         device_id: deviceId || null,
         approval_mode: approval,
       })
+      if (updated.bot.capabilities?.includes('research.manage') !== research) {
+        throw new Error('研究授权校验失败，请重新读取 Bot 配置')
+      }
       setNotice('Bot 配置已保存')
     })
   }
 
-  if (!state) return <section className="prototype-inspector"><Text tone="secondary">{error ?? '正在读取协作状态…'}</Text></section>
+  if (!state || !localBot) {
+    return <Text tone={error ? 'danger' : 'secondary'}>{error ?? '正在读取 Bot 配置…'}</Text>
+  }
+
+  const saving = busy !== null
+  const capabilities = localBot.capabilities ?? []
+  const researchNote = !modelId ? '请先选择模型。'
+    : active && !research ? '保存后将停止正在进行的研究，保留已有记录。'
+    : '允许此模型制定计划、复用或新建工作流，并执行和复核任务。'
 
   return (
-    <section className="prototype-inspector" aria-label="Bot 本地配置">
-      {error ? <div className="prototype-message danger">{error}</div> : null}
-      {notice ? <div className="prototype-message success">{notice}</div> : null}
+    <>
+      <CardSection title="Bot 配置" fold="bot.configuration"
+        footer={error ? <Text role="alert" tone="danger">{error}</Text> : notice ? <Text role="status">{notice}</Text> : null}>
+        <ValueRow label="模型">
+          {state.models.length ? (
+            <HStack as="span" className="workspace-pill-label" shrink>
+              <ChoicePicker selection={modelId} disabled={saving}
+                options={state.models.map(({ id, name }) => ({ id, label: name }))}
+                onChange={(id) => {
+                  setModelId(id)
+                  setResearch(active && id === localBot.model_id)
+                  setNotice(null)
+                }} />
+            </HStack>
+          ) : <Text tone="secondary">请先在设置中添加模型</Text>}
+        </ValueRow>
+        <SwitchRow title="自主研究" detail={researchNote} on={research} disabled={!modelId || saving}
+          onChange={(on) => { setResearch(on); setNotice(null) }} />
+        <ValueRow label="执行设备">
+          {state.devices.length ? (
+            <HStack as="span" className="workspace-pill-label" shrink>
+              <ChoicePicker selection={deviceId} disabled={saving}
+                options={[{ id: '', label: '服务端沙盒' }, ...state.devices.map((device) => ({
+                  id: device.id, label: `${device.name} · ${CAPABILITY[device.capability]}${device.online ? '' : ' · 离线'}`,
+                }))]}
+                onChange={(id) => { setDeviceId(id); setNotice(null) }} />
+            </HStack>
+          ) : <Text>服务端沙盒</Text>}
+        </ValueRow>
+        <ValueRow label="设备审批模式" detail="文件沙盒权限在设置中管理。">
+          <ChoicePicker selection={approval} disabled={saving}
+            options={(Object.keys(APPROVAL) as LocalBot['approval_mode'][]).map((id) => ({ id, label: APPROVAL[id] }))}
+            onChange={(mode) => { setApproval(mode); setNotice(null) }} />
+        </ValueRow>
+        <HStack gap={8} wrap justify="flex-end">
+          {localBot.kind === 'temporary' ? <Button kind="secondary" onClick={() => void promoteBot()} disabled={saving}>转为永久</Button> : null}
+          <Button onClick={() => void saveBot()} disabled={saving}>{busy === 'save-bot' ? '保存中…' : '保存配置'}</Button>
+        </HStack>
+      </CardSection>
 
-      <div className="prototype-card">
-        <Text weight="medium">Bot 配置</Text>
-          <label className="prototype-field">
-            <span>模型</span>
-            <select value={modelId} onChange={(event) => setModelId(event.target.value)}>
-              <option value="">未配置模型</option>
-              {state.models.map((model) => <option key={model.id} value={model.id}>{model.name}</option>)}
-            </select>
-          </label>
-          <label className="prototype-field">
-            <span>执行设备</span>
-            <select value={deviceId} onChange={(event) => setDeviceId(event.target.value)}>
-              <option value="">服务端沙盒</option>
-              {state.devices.map((device) => <option key={device.id} value={device.id}>{device.name} · {CAPABILITY[device.capability]}{device.online ? '' : ' · 离线'}</option>)}
-            </select>
-          </label>
-          <label className="prototype-field">
-            <span>审批模式</span>
-            <select value={approval} onChange={(event) => setApproval(event.target.value as LocalBot['approval_mode'])}>
-              {Object.entries(APPROVAL).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-            </select>
-          </label>
-          <HStack gap={8}>
-            <Button onClick={() => void saveBot()} disabled={busy !== null}>{busy === 'save-bot' ? '保存中…' : '保存配置'}</Button>
-            {localBot?.kind === 'temporary' ? <Button kind="secondary" onClick={() => void promoteBot()} disabled={busy !== null}>{busy === 'promote-bot' ? '转换中…' : '转为永久'}</Button> : null}
-          </HStack>
-      </div>
-
-      {localBot ? (
-        <div className="prototype-card">
-          <Text weight="medium">Bot 能力</Text>
-          <Text as="div" size="body" tone="secondary">
-            {localBot.manage_team ? '这是管理 Bot，可创建 Bot 并在自身权限范围内分配系统能力。' : '这些能力由管理 Bot 或系统所有者分配。'}
-          </Text>
-          <div className="prototype-capabilities">
-            {(localBot.capabilities ?? []).map((capability) => (
-              <span key={capability} className="prototype-capability">
-                {TOOL_CAPABILITIES[capability as keyof typeof TOOL_CAPABILITIES] ?? capability}
-              </span>
+      <CardSection title="Bot 能力" fold="bot.capabilities" footer="自主研究仅由用户授权，其他能力可由管理 Bot 分配。">
+        {capabilities.length ? (
+          <HStack gap={6} wrap>
+            {capabilities.map((id) => (
+              <Pill key={id} outlined>
+                <Text size="caption" tone="secondary">{TOOL_CAPABILITIES[id as keyof typeof TOOL_CAPABILITIES] ?? id}</Text>
+              </Pill>
             ))}
-            {(localBot.capabilities ?? []).length === 0 ? <Text size="caption" tone="tertiary">尚未分配能力</Text> : null}
-          </div>
-        </div>
-      ) : null}
+          </HStack>
+        ) : <Text tone="secondary">尚未分配能力</Text>}
+      </CardSection>
 
-      <div className="prototype-card prototype-danger-zone">
-        <Text weight="medium">清除记忆</Text>
-        <Text as="div" size="body" tone="secondary">
-          清除这个 Bot 的内部上下文、Bot 私聊历史和 Threads。其他群聊里共享的消息不会删除，Bot 配置、模型与工作流授权会保留。
-        </Text>
-        <HStack gap={8}>
-          <Button kind="destructive" onClick={() => setConfirmClear(true)} disabled={busy !== null}>
+      <CardSection title="记忆" fold="bot.memory">
+        <ValueRow label="私聊与任务记录" detail="保留群聊消息、配置和授权。">
+          <Button kind="destructive" onClick={() => setConfirmClear(true)} disabled={saving}>
             {busy === 'clear-memory' ? '清除中…' : '清除记忆'}
           </Button>
-        </HStack>
-      </div>
+        </ValueRow>
+      </CardSection>
 
       <Dialog
         open={confirmClear}
@@ -222,6 +240,6 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
         onClose={() => setConfirmClear(false)}
       />
 
-    </section>
+    </>
   )
 }

@@ -30,6 +30,7 @@ import { PermissionCard, ThreadLine } from './PermissionCard'
 import { ConnectionRequestCard } from '../marketplace/ConnectionRequestCard'
 import { AgentSwitchNotice, HandoffNotice, UserSwitchNotice } from './HandoffNotice'
 import { ModelFallbackNotice, ResendNotice } from './FallbackNotices'
+import { SandboxReview } from '../SandboxReview'
 
 export function reactionPick(store: BotStore, entry: Entry): ReactionPick {
   return { emoji: QUICK_REACTIONS, chosen: entry.data.reactions ?? [], toggle: (e) => store.react(entry, e) }
@@ -308,6 +309,11 @@ export function AgentBubble({ entry, openTrace, reply, openArtifact, plain = fal
 export function NoticeRow({ entry, addFallback }: { entry: Entry; addFallback?: () => void }) {
   const tr = useTr()
   const text = tr(entry.data.text ?? '')
+  if (entry.data.sandboxRequest) return (
+    <HStack gap={8} justify="center" wrap>
+      <SandboxReview key={entry.data.sandboxRequest} id={entry.data.sandboxRequest} notice={text} />
+    </HStack>
+  )
   if (entry.data.callSeconds !== undefined) {
     return (
       <HStack justify="center" gap={6}>

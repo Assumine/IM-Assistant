@@ -85,6 +85,7 @@
 }
 
 .voting-page {
+  container-type: inline-size;
   height: 100%;
   min-height: 0;
 }
@@ -95,6 +96,7 @@
   min-height: 0;
   border-top: 1px solid var(--border);
 }
+.voting-history-trigger { display: none; }
 .voting-history {
   display: flex;
   flex-direction: column;
@@ -284,25 +286,6 @@
   max-width: 760px;
   margin: 0 auto;
 }
-.voting-status {
-  display: inline-flex;
-  align-items: center;
-  min-height: 22px;
-  padding: 0 8px;
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--secondary);
-  font-size: var(--text-footnote);
-  font-weight: 600;
-}
-.voting-status.awaiting_human {
-  color: var(--attention);
-  box-shadow: inset 0 0 0 1px rgba(240, 160, 48, 0.25);
-}
-.voting-status.complete {
-  color: var(--added);
-}
-
 .voting-participants {
   display: flex;
   flex-wrap: wrap;
@@ -329,84 +312,29 @@
 .voting-phases {
   display: flex;
   gap: 3px;
-  width: 100%;
-  padding: 7px;
-  border-radius: var(--radius-l);
-  background: var(--surface);
-  overflow-x: auto;
+  list-style: none;
+  margin: 0;
+  padding: 0;
 }
-.voting-phase-step {
+.voting-phases li {
   display: flex;
-  flex: 1 0 70px;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  padding: 4px 5px;
-  border-radius: var(--radius-s);
-  opacity: 0.52;
-}
-.voting-phase-step > span {
-  display: inline-flex;
-  flex: none;
+  flex: 1;
   align-items: center;
   justify-content: center;
-  width: 15px;
-  height: 15px;
-  border-radius: 50%;
+  gap: 3px;
+  padding: 5px 0;
+  font-size: var(--text-footnote);
+  white-space: nowrap;
+  color: var(--tertiary);
+}
+.voting-phases .done { color: var(--secondary); }
+.voting-phases [aria-current] {
+  color: var(--text);
   background: var(--field);
-  color: var(--secondary);
-  font-size: 9px;
-  font-weight: 700;
+  border-radius: var(--radius-s);
+  font-weight: 600;
 }
-.voting-phase-step.current {
-  opacity: 1;
-  background: var(--field);
-}
-.voting-phase-step.current > span, .voting-phase-step.done > span {
-  background: var(--accent);
-  color: var(--on-accent);
-}
-.voting-phase-step.done { opacity: 0.75; }
 
-.voting-progress {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.voting-progress-track {
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: var(--field);
-}
-.voting-progress-track > span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: var(--accent);
-  transition: width 240ms var(--ease-out);
-}
-.voting-human-gate {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 11px 13px;
-  border-radius: var(--radius-l);
-  background: var(--surface);
-  box-shadow: inset 3px 0 0 var(--warning);
-}
-.voting-stage-heading {
-  display: grid;
-  grid-template-columns: minmax(130px, auto) 1fr;
-  align-items: end;
-  gap: 18px;
-  padding-top: 3px;
-}
-.voting-stage-heading > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
 .voting-section {
   display: flex;
   flex-direction: column;
@@ -469,11 +397,6 @@
   background: var(--field);
 }
 
-.voting-private-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 8px;
-}
 .voting-collection {
   display: flex;
   flex-direction: column;
@@ -484,15 +407,7 @@
   background: var(--surface);
   box-shadow: inset 0 0 0 1px var(--border);
 }
-.voting-private-count {
-  display: flex;
-  align-items: center;
-  gap: 5px;
-  min-height: 30px;
-  color: var(--tertiary);
-  font-size: var(--text-footnote);
-}
-.voting-collection-row, .voting-ballot {
+.voting-collection-row {
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -607,22 +522,38 @@
 }
 
 @container (max-width: 700px) {
-  .voting-layout { grid-template-columns: 1fr; }
-  .voting-history { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .voting-main { padding: 16px; }
-  .voting-items, .voting-private-grid, .voting-participant-picker { grid-template-columns: 1fr; }
+  .voting-layout { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
+  .voting-history {
+    max-height: min(340px, 44dvh);
+    border-right: 0;
+    border-bottom: 1px solid var(--border);
+    padding: 4px 12px;
+    overflow-y: auto;
+  }
+  .voting-history .voting-history-heading,
+  .voting-history[data-open="false"] > :not(.voting-history-trigger) { display: none; }
+  .voting-history-trigger {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 4px;
+    color: var(--secondary);
+    font-size: var(--text-caption);
+  }
+  .voting-history-list { flex: none; overflow: visible; }
+  .voting-main { padding: 14px; }
+  .voting-items, .voting-participant-picker { grid-template-columns: 1fr; }
   .voting-create-footer { align-items: flex-start; flex-direction: column; }
-  .voting-stage-heading { grid-template-columns: 1fr; }
 }
-@media (max-width: 760px) {
-  .voting-layout { grid-template-columns: 1fr; }
-  .voting-history { max-height: 190px; border-right: 0; border-bottom: 1px solid var(--border); }
-  .voting-main { padding: 16px; }
-  .voting-items, .voting-private-grid, .voting-participant-picker { grid-template-columns: 1fr; }
-  .voting-create-footer { align-items: flex-start; flex-direction: column; }
-  .voting-stage-heading { grid-template-columns: 1fr; }
+@container (max-width: 440px) {
+  .voting-phases li > :first-child { display: none; }
+  .voting-decision input { flex-basis: 100%; }
+  .voting-decision .styled-button { flex: 1; }
+  .voting-counts .voting-count-row { flex-wrap: wrap; gap: 4px 8px; }
+  .voting-counts .voting-count-copy { flex-basis: 100%; }
+  .voting-report-phase { white-space: nowrap; }
+  .voting-section, .voting-collection { padding: 10px; }
 }
-
 
 /* The completed vote settles into a single, static result card in the conversation. */
 .inline-vote-row { padding: 12px 0 8px; }
@@ -639,13 +570,18 @@
 }
 .inline-vote-header,
 .inline-vote-result-header {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
+  container: vote-head / inline-size;
+  display: grid;
+  grid-template-rows: minmax(calc(32px * var(--scale)), auto) auto;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 5px 8px;
   padding: 5px 4px 11px;
 }
+.inline-vote-meta { min-width: 0; white-space: nowrap; }
+.inline-vote-meta > * { flex: none; }
 .inline-vote-header-actions,
-.inline-vote-result-actions { flex: none; }
+.inline-vote-result-actions { grid-row: 1; grid-column: 2; }
 .inline-vote-kicker-mark {
   display: inline-flex;
   align-items: center;
@@ -660,21 +596,11 @@
 .inline-vote-live-dot.running {
   background: var(--accent);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 9%, transparent);
-  animation: inline-vote-pulse 1.8s ease-in-out infinite;
 }
 .inline-vote-live-dot.awaiting_human { background: var(--warning); }
 .inline-vote-live-dot.complete { background: var(--added); }
 .inline-vote-title-row,
-.inline-vote-result-title-row { min-width: 0; }
-.inline-vote-avatar-stack { display: inline-flex; flex: none; align-items: center; }
-.inline-vote-avatar-stack > span {
-  display: inline-flex;
-  margin-left: -7px;
-  padding: 2px;
-  border-radius: 50%;
-  background: var(--background);
-}
-.inline-vote-avatar-stack > span:first-child { margin-left: 0; }
+.inline-vote-result-title-row { min-width: 0; grid-column: 1 / -1; }
 .inline-vote-topic { overflow-wrap: anywhere; text-wrap: pretty; }
 .inline-vote-icon-button {
   display: inline-flex;
@@ -686,16 +612,6 @@
   color: var(--secondary);
 }
 .inline-vote-icon-button:hover { background: var(--field); color: var(--text); }
-.inline-vote-error {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin: 0 4px 8px;
-  padding: 7px 9px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--warning) 9%, transparent);
-  color: var(--secondary);
-}
 .inline-vote-body,
 .inline-vote-result-body {
   min-width: 0;
@@ -795,26 +711,24 @@
 }
 .inline-vote-spacer { flex: 1; }
 
+@container vote-head (max-width: 385px) {
+  .inline-vote-timestamp { display: none; }
+}
+@container vote-head (max-width: 280px) {
+  .inline-vote-kicker-mark { display: none; }
+  .inline-vote-meta:has(.awaiting_human) .inline-vote-label { display: none; }
+}
 @media (max-width: 620px) {
   .inline-vote-row { padding-top: 8px; }
   .inline-vote-header,
-  .inline-vote-result-header { position: relative; display: block; padding: 3px 2px 9px; }
-  .inline-vote-header > :first-child,
-  .inline-vote-result-header > :first-child { padding-right: 30px; }
-  .inline-vote-header-actions,
-  .inline-vote-result-actions { position: static; margin-top: 7px; justify-content: flex-end; }
+  .inline-vote-result-header { padding: 3px 2px 9px; }
   .inline-vote-title-row,
   .inline-vote-result-title-row { flex-direction: column; align-items: flex-start; gap: 7px; }
-  .inline-vote-avatar-stack > span { margin-left: -9px; }
   .inline-vote-body,
   .inline-vote-result-body { padding-inline: 2px; }
   .inline-vote-result-item-head { flex-wrap: wrap; }
 }
 
-@keyframes inline-vote-pulse {
-  0%, 100% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 7%, transparent); }
-  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--accent) 14%, transparent); }
-}
 
 
 /* Result-first hierarchy: the conclusion is the message, authorship and protocol state sit below it. */
@@ -924,13 +838,6 @@
 .inline-vote-timeline-author { padding-inline: 2px; }
 .inline-vote-timeline-bubble { max-width: 100%; overflow-wrap: anywhere; }
 .inline-vote-exchange { display: flex; flex-direction: column; gap: 1px; padding-bottom: 3px; }
-.inline-vote-progress-line {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  padding: 6px 4px;
-  color: var(--tertiary);
-}
 .inline-vote-history-empty { padding: 5px 4px 7px; }
 .inline-vote-round-line {
   display: flex;
@@ -947,18 +854,9 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--warning) 8%, var(--field));
 }
-.inline-vote-thinking-dots { display: inline-flex; flex: none; align-items: center; gap: 2px; padding: 4px 6px; border-radius: 99px; background: var(--field); }
-.inline-vote-thinking-dots i { display: block; width: 3px; height: 3px; border-radius: 50%; background: var(--tertiary); animation: inline-vote-typing 1.15s ease-in-out infinite; }
-.inline-vote-thinking-dots i:nth-child(2) { animation-delay: 120ms; }
-.inline-vote-thinking-dots i:nth-child(3) { animation-delay: 240ms; }
-
 @keyframes inline-vote-popover {
   from { opacity: 0; transform: translateY(3px) scale(.98); }
   to { opacity: 1; transform: translateY(0) scale(1); }
-}
-@keyframes inline-vote-typing {
-  0%, 70%, 100% { opacity: .3; transform: translateY(0); }
-  35% { opacity: 1; transform: translateY(-1px); }
 }
 
 @media (max-width: 620px) {
@@ -976,7 +874,6 @@
 
 @media (prefers-reduced-motion: reduce) {
   .inline-vote-challenge-popover,
-  .inline-vote-thinking-dots i,
   .inline-vote-live-dot.running { animation: none; }
 }
 
@@ -1039,23 +936,6 @@
 }
 .inline-vote-history-item > .inline-vote-timeline-message { min-width: 0; padding-right: 0; }
 .inline-vote-history-item .inline-vote-timeline-copy { max-width: 100%; }
-.inline-vote-timeline-message.reserved { opacity: .7; }
-.inline-vote-timeline-message.reserved .inline-vote-timeline-author { opacity: .6; }
-.inline-vote-reserved-lines { display: flex; flex-direction: column; gap: 7px; width: 180px; height: 34px; justify-content: center; }
-.inline-vote-reserved-lines i {
-  display: block;
-  height: 5px;
-  border-radius: 3px;
-  background: color-mix(in srgb, var(--tertiary) 15%, transparent);
-  animation: inline-vote-reserve 1.8s ease-in-out infinite;
-}
-.inline-vote-reserved-lines i:last-child { width: 68%; animation-delay: 180ms; }
-
-@keyframes inline-vote-reserve {
-  0%, 100% { opacity: .35; }
-  50% { opacity: .72; }
-}
-
 @media (max-width: 620px) {
   .inline-vote-result-item,
   .inline-vote-history-item { grid-template-columns: minmax(0, 1fr); gap: 4px; }
@@ -1067,42 +947,113 @@
 }
 
 
-/* Live vote state is a per-model activity strip. It disappears when the vote completes. */
-.inline-vote-live-board {
+/* Current model activity uses the same surface and type scale as the chat transcript. */
+.vote-activity {
+  min-width: 0;
+  container-type: inline-size;
+  background: var(--surface);
+  border-radius: var(--radius-l);
+  padding: 11px 14px 7px;
+  margin-bottom: 5px;
+}
+.vote-activity-top, .vote-activity-title, .vote-person, .vote-action, .vote-totals {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.vote-activity-top { justify-content: space-between; flex-wrap: wrap; gap: 3px; }
+.vote-activity-title, .vote-totals { flex-wrap: wrap; }
+.vote-meter { display: flex; gap: 4px; margin: 9px 0 5px; }
+.vote-meter i { flex: 1; background: var(--border); height: 3px; border-radius: 3px; }
+.vote-meter [data-state="completed"] { background: var(--added); }
+.vote-meter [data-state="failed"] { background: var(--danger); }
+.vote-meter [data-state="retrying"] { background: var(--attention); }
+.vote-current-report { display: block; padding: 6px 0; overflow-wrap: anywhere; }
+.vote-actor + .vote-actor, .vote-ledger > details + details, .vote-totals { border-top: 1px solid var(--border); }
+.vote-line, .vote-ledger summary {
+  display: grid;
+  grid-template-columns: minmax(98px, 23%) minmax(0, 1fr) auto 12px;
+  grid-template-areas: "name preview action chevron";
+  align-items: center;
+  gap: 3px 10px;
+  min-height: 37px;
+  padding: 6px 2px;
+}
+.vote-line, .vote-ledger summary, .vote-lines, .vote-totals { font-size: var(--text-caption); }
+.vote-person { grid-area: name; }
+.vote-person > :first-child { flex: none; }
+.vote-preview { grid-area: preview; }
+.vote-action { grid-area: action; color: var(--secondary); gap: 5px; }
+.vote-action:is([data-state="running"],[data-state="retrying"]) { color: var(--text); }
+.vote-action[data-state="completed"] .vote-action-icon { color: var(--added); }
+.vote-action[data-state="failed"] { color: var(--danger); }
+.vote-action[data-state="retrying"] { color: var(--attention); }
+.vote-action-icon { display: inline-flex; justify-content: center; align-items: center; width: 16px; }
+.vote-chevron { grid-area: chevron; justify-self: end; }
+.vote-activity summary, .vote-ledger summary { list-style: none; border-radius: var(--radius-s); cursor: pointer; }
+.vote-activity summary::-webkit-details-marker, .vote-ledger summary::-webkit-details-marker { display: none; }
+.vote-activity summary:focus-visible, .vote-ledger summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+.vote-activity summary:hover, .vote-ledger summary:hover { background: var(--field); }
+:is(.vote-actor, .vote-ledger details)[open] > summary .vote-chevron { transform: rotate(180deg); }
+.vote-actor[open] .vote-preview { display: none; }
+.vote-lines {
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  margin: 4px 0 10px;
-  padding: 8px 9px;
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--field) 50%, transparent);
-}
-.inline-vote-live-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 5px;
-}
-.inline-vote-live-model {
-  display: flex;
-  align-items: flex-start;
   gap: 6px;
-  min-width: 0;
-  padding: 5px 6px;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--background) 70%, transparent);
+  padding: 3px 16px 11px 29px;
+  color: var(--secondary);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
-.inline-vote-live-model.complete {
-  background: color-mix(in srgb, var(--added) 5%, var(--background));
+.vote-totals { padding: 8px 2px 3px; gap: 4px 13px; font-variant-numeric: tabular-nums; }
+.vote-totals > span { color: var(--secondary); }
+.vote-totals b { font-weight: 600; color: var(--text); }
+.vote-ledger { min-width: 0; margin: 3px 0 9px; }
+.vote-ledger summary {
+  grid-template-columns: minmax(64px, 24%) minmax(0, 1fr) 12px;
+  grid-template-areas: "name preview chevron";
+  overflow-wrap: anywhere;
 }
-.inline-vote-live-model.failed {
-  background: color-mix(in srgb, var(--danger) 5%, var(--background));
+.vote-ledger .vote-lines { padding-inline: 4px; }
+.vote-issues > div {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 3px 9px;
+  margin-top: 9px;
+  overflow-wrap: anywhere;
 }
-.inline-vote-round-line { justify-content: center; text-align: center; }
-.inline-vote-history-gate strong { font-weight: 600; color: var(--secondary); }
-
-@media (max-width: 620px) {
-  .inline-vote-live-grid { grid-template-columns: minmax(0, 1fr); }
+.vote-issues > div > :last-child { grid-column: 1 / -1; }
+.vote-issues time { color: var(--tertiary); font-size: var(--text-footnote); font-variant-numeric: tabular-nums; }
+@container (max-width: 450px) {
+  .vote-line {
+    grid-template-columns: minmax(0, 1fr) max-content 12px;
+    grid-template-areas: "name action chevron" "preview preview preview";
+    gap: 0 6px;
+  }
+  .vote-preview { margin: 3px 0 2px 27px; }
 }
+@media (prefers-reduced-motion: no-preference) {
+  .vote-meter i { transition: background-color 200ms ease; }
+  .vote-activity[data-paused="false"] .vote-action-icon[data-motion="write"] { animation: vote-write 1.65s ease-in-out infinite; }
+  .vote-activity[data-paused="false"] .vote-action-icon[data-motion="review"] { animation: vote-review 1.9s ease-in-out infinite; }
+  .vote-activity[data-paused="false"] .vote-action-icon[data-motion="signal"] { animation: vote-signal 1.65s ease-in-out infinite; }
+  .vote-activity[data-paused="false"] .vote-action-icon[data-motion="vote"] { animation: vote-cast 1.45s ease-in-out infinite; }
+  .vote-activity[data-paused="false"] .vote-action-icon[data-motion="retry"] { animation: vote-retry 1.4s linear infinite; }
+}
+@keyframes vote-write {
+  0%, 75%, 100% { transform: translate(-1px, 0); }
+  19%, 53% { transform: translate(1px, -1px) rotate(-10deg); }
+  37% { transform: translate(0, 1px); }
+}
+@keyframes vote-review { 0%, 100% { transform: translateX(-1px); } 50% { transform: translateX(2px); } }
+@keyframes vote-signal { 0%, 100% { opacity: .65; } 50% { opacity: 1; transform: translateY(-1px); } }
+@keyframes vote-cast { 0%, 70%, 100% { transform: scaleY(1); } 35% { transform: translateY(1px) scaleY(.62); } }
+@keyframes vote-retry { to { transform: rotate(360deg); } }
 
 
 /* Strict left/right challenge dialogue. Avatar and author share the same side as the bubble. */
@@ -1389,10 +1340,6 @@
 .inline-vote-challenger-avatars > * + *,
 .inline-vote-report-avatars > * + * { margin-left: -5px; }
 .inline-vote-report-button { background: color-mix(in srgb, var(--field) 62%, transparent); }
-.inline-vote-avatar-stack > span {
-  margin-left: -7px;
-  padding: 2px;
-}
 
 @media (max-width: 620px) {
   .inline-vote-item-activity {
@@ -1403,7 +1350,6 @@
     justify-content: flex-end;
   }
   .inline-vote-round-marker { min-height: 22px; }
-  .inline-vote-avatar-stack > span { margin-left: -9px; }
   .inline-vote-signal-compact-icon { width: 15px; height: 15px; }
 }
 
@@ -1691,6 +1637,151 @@
   }
   .inline-vote-compact-author { max-width: 84px; }
 }
+
+/* The transcript keeps a single reading position. Only the action glyph moves. */
+.inline-vote-progress {
+  --vote-row: max(38px, 3em);
+  --vote-note: max(30px, 2.4em);
+  font-size: var(--text-caption);
+  font-weight: 400;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  padding: 8px 14px 6px;
+}
+.inline-vote-progress .vote-activity-top,
+.inline-vote-progress .vote-activity-title {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+}
+.inline-vote-progress .vote-activity-top { height: max(24px, 2em); gap: 7px; }
+.inline-vote-progress .vote-activity-title { flex: none; }
+.inline-vote-progress .vote-activity-title > :first-child:not(:only-child) { min-width: 6em; }
+.inline-vote-stage-track { display: flex; gap: 4px; align-items: center; height: 10px; }
+.inline-vote-stage-track > span {
+  flex: 1;
+  height: 3px;
+  overflow: hidden;
+  background: var(--border);
+  border-radius: 2px;
+}
+.inline-vote-stage-track > span::after {
+  content: "";
+  display: block;
+  height: 100%;
+  background: var(--added);
+  transform-origin: left;
+  transform: scaleX(0);
+}
+.inline-vote-stage-track > [data-done="true"]::after { transform: scaleX(1); }
+.inline-vote-stage-track > [aria-current]::after { transform: scaleX(1); background: var(--accent); }
+.inline-vote-content { height: calc(4 * var(--vote-row) + var(--vote-note)); }
+.inline-vote-content[data-size="1"] { height: var(--vote-row); }
+.inline-vote-content[data-size="2"] { height: calc(2 * var(--vote-row)); }
+.inline-vote-content[data-size="3"] { height: calc(3 * var(--vote-row)); }
+.inline-vote-actor {
+  display: grid;
+  grid-template-columns: minmax(98px, 22%) 16px minmax(0, 1fr) 12px;
+  grid-template-areas: "name glyph action chevron";
+  gap: 8px;
+  position: relative;
+  height: var(--vote-row);
+  align-items: center;
+  padding-inline: 2px;
+}
+.inline-vote-actor .vote-action-icon { grid-area: glyph; color: var(--secondary); }
+.inline-vote-actor[data-state="completed"] .vote-action-icon { color: var(--added); }
+.inline-vote-actor:is([data-state="queued"], [data-state="skip"]) .inline-vote-action-label { color: var(--secondary); }
+.inline-vote-actor[data-state="failed"] :is(.vote-action-icon, .inline-vote-action-label) { color: var(--danger); }
+.inline-vote-actor[data-state="retrying"] :is(.vote-action-icon, .inline-vote-action-label) { color: var(--attention); }
+.inline-vote-action {
+  grid-area: action;
+  display: grid;
+  grid-template-columns: minmax(0, 10em) minmax(0, 1fr);
+  align-items: center;
+  min-width: 0;
+}
+.inline-vote-action .vote-preview { grid-area: auto; margin: 0; }
+.inline-vote-action-label:only-child { grid-column: 1 / -1; }
+.inline-vote-reveal {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  position: absolute;
+  inset: 1px 0;
+  padding-inline: 2px;
+  color: var(--tertiary);
+  border-radius: var(--radius-s);
+  cursor: pointer;
+}
+.inline-vote-reveal:hover { background: color-mix(in srgb, var(--text) 4%, transparent); }
+.inline-vote-reveal:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.inline-vote-reveal[aria-expanded="true"] .vote-chevron { transform: rotate(180deg); }
+.inline-vote-foot {
+  height: var(--vote-note);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding: 0 2px;
+  white-space: nowrap;
+}
+.inline-vote-foot .vote-totals {
+  border: 0;
+  padding: 0;
+  gap: 12px;
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.inline-vote-foot .vote-totals > * { flex: none; }
+.inline-vote-reading { padding: 4px 14px; }
+.inline-vote-reading .vote-lines { padding-inline: 0; }
+.inline-vote-progress .inline-vote-compact-results {
+  height: 100%;
+  gap: 0;
+}
+.inline-vote-progress .inline-vote-compact-result { flex: 1; min-height: 0; padding-block: 0; }
+.inline-vote-progress :is(.inline-vote-result-none, .inline-vote-result-loading) {
+  display: flex;
+  align-items: center;
+  min-height: 0;
+  height: 100%;
+}
+.inline-vote-bars {
+  display: inline-flex;
+  align-items: end;
+  gap: 2px;
+  height: 1em;
+}
+.inline-vote-bars i { background: currentColor; width: 2px; height: 100%; border-radius: 1px; transform-origin: bottom; }
+.inline-vote-bars i:first-child { height: 65%; }
+.inline-vote-bars i:last-child { height: 80%; }
+@container (max-width: 455px) {
+  .inline-vote-actor { grid-template-columns: minmax(0, 34%) 16px minmax(0, 1fr) 10px; gap: 5px; }
+  .inline-vote-action { display: flex; }
+  .inline-vote-action[data-preview="true"] .inline-vote-action-label,
+  .inline-vote-action[data-preview="false"] .vote-preview { display: none; }
+  .inline-vote-progress .inline-vote-compact-author { max-width: 64px; }
+}
+@container (max-width: 255px) {
+  .inline-vote-progress .vote-activity-title > :first-child:not(:only-child) { min-width: 0; }
+  .inline-vote-progress .vote-activity-top > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .inline-vote-progress .inline-vote-compact-author > :first-child:not(:only-child) { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .inline-vote-content { transition: height 240ms var(--ease-out); overflow: clip; }
+  .inline-vote-stage-track > span::after { transition: transform 260ms var(--ease-out), background-color 180ms ease; }
+  .inline-vote-progress.vote-activity[data-paused="false"] .vote-action-icon[data-motion="vote"] { animation: none; }
+  .inline-vote-progress[data-paused="false"] .inline-vote-bars i {
+    animation: inline-cast 1.45s ease-in-out infinite;
+  }
+  .inline-vote-progress .inline-vote-bars i:nth-child(2) { animation-delay: 150ms; }
+  .inline-vote-progress .inline-vote-bars i:nth-child(3) { animation-delay: 300ms; }
+  .inline-vote-progress .vote-action-icon { transition: color 180ms ease; }
+  .inline-vote-progress .vote-preview { animation: inline-vote-accept 180ms ease-out; }
+}
+@keyframes inline-vote-accept { from { opacity: .55; } }
+@keyframes inline-cast { 0%, 68%, 100% { transform: scaleY(1); } 32% { transform: scaleY(.38); } }
 
 /* Group-scoped permission requests stay inline with the message that asked for a vote. */
 .voting-permission-row { padding: 10px 0 4px; }

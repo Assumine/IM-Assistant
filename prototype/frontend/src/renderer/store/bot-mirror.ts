@@ -461,7 +461,8 @@ export class BotMirror extends Observable {
   }
 
   upsertWorkflow(workflow: WorkflowSummary) {
-    const summary = { id: workflow.id, title: workflow.title, revision: workflow.revision, enabled: workflow.enabled, updatedAt: workflow.updatedAt, running: workflow.running, lastRun: workflow.lastRun }
+    const { id, title, revision, enabled, updatedAt, running, lastRun, researchOwner, verifiedRevision, verifiedBranches, runChange } = workflow
+    const summary = { id, title, revision, enabled, updatedAt, running, lastRun, researchOwner, verifiedRevision, verifiedBranches, runChange }
     this.workflows = [summary, ...this.workflows.filter((item) => item.id !== workflow.id)].sort((a, b) => b.updatedAt - a.updatedAt)
     this.changed()
   }

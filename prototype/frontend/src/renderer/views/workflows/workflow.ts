@@ -56,12 +56,28 @@ export interface Graph {
 
 export interface WorkflowSummary {
   id: string
+  researchOwner?: string
+  verifiedRevision?: number
+  verifiedBranches?: Record<string, Branch[]>
+  runChange?: { runId: string; review?: { runId: string; phase: string } }
   title: string
   revision: number
   enabled: boolean
   updatedAt: number
   running?: RunStatus | null
   lastRun?: { number: number; status: string; endedAt?: number | null } | null
+}
+
+export function researchLabel(summary: WorkflowSummary | null, graph: Graph): string | undefined {
+  if (!summary?.researchOwner) return undefined
+  const change = summary.runChange
+  const phase = change?.review?.runId === change?.runId ? change?.review?.phase : undefined
+  if (phase === 'review_pending') return '复核中'
+  if (phase === 'needs_revision') return '需修订'
+  if (summary.verifiedRevision !== summary.revision) return '待验证'
+  const arms = graph.edges.filter((edge) => edge.branch)
+  const verified = arms.filter((edge) => edge.branch && summary.verifiedBranches?.[edge.from]?.includes(edge.branch))
+  return arms.length === verified.length ? '已验证' : `已验证 ${verified.length}/${arms.length} 条分支`
 }
 
 export interface WorkflowWebhook {
@@ -100,6 +116,7 @@ export interface RunSummary {
 
 export interface WorkflowStep {
   id: string
+  sandboxRequest?: string
   nodeId: string
   attempt: number
   requestId: string
@@ -197,26 +214,33 @@ export function splitJoinedInputs(text: string): { label: string; body: string }
   return parsed.length >= 2 && parsed.length === parts.length ? parsed : null
 }
 
+/** A tool-created node can carry the server Bot id, while the chat picker uses a direct-chat id. */
+export function workflowBotId(raw: string, exists: (id: string) => boolean) {
+  const id = raw.trim()
+  if (!id || id.includes(':') || exists(id)) return id
+  const direct = 'direct:' + id
+  return exists(direct) ? direct : id
+}
+
 /** The name a card and a step list show. An agent or a chat output uses the bot's name. */
 export function nodeTitle(node: Node, botName?: (id: string) => string | undefined) {
+  const name = () => {
+    const id = workflowBotId(fieldString(node.fields, 'botId'), (key) => !!botName?.(key))
+    return id && botName?.(id)
+  }
   switch (node.kind) {
     case 'trigger':
       return node.fields.trigger === 'schedule' ? 'Schedule' : node.fields.trigger === 'webhook' ? 'Webhook' : 'Manual'
     case 'prompt':
       return firstLine(fieldString(node.fields, 'text')) || 'Prompt'
-    case 'agent': {
-      const id = fieldString(node.fields, 'botId').trim()
-      return (id && botName?.(id)) || 'Agent'
-    }
+    case 'agent':
+      return name() || 'Agent'
     case 'condition':
       return 'Condition'
     case 'approval':
       return firstLine(fieldString(node.fields, 'question')) || 'Approval'
     case 'output': {
-      if (node.fields.target === 'chat') {
-        const id = fieldString(node.fields, 'botId').trim()
-        return (id && botName?.(id)) || 'Notification'
-      }
+      if (node.fields.target === 'chat') return name() || 'Notification'
       return 'Notification'
     }
     default:
@@ -354,6 +378,14 @@ export { editMode, graphFromOutline, loopEdges, outlineOf, readingOrder } from '
 /** Steps that count toward a run's progress. */
 export function runnableNodes(graph: Graph) {
   return graph.nodes.filter((node) => isStep(node.kind))
+}
+
+export function edgeStatus(edge: Edge, steps: Map<string, WorkflowStep>): 'running' | 'done' | 'idle' {
+  const source = steps.get(edge.from)
+  if (!source || steps.get(edge.to)?.status === 'skipped') return 'idle'
+  if (edge.branch && edge.branch !== source.branch) return 'idle'
+  if (source.status === 'running' || source.status === 'approval') return 'running'
+  return source.status === 'done' ? 'done' : 'idle'
 }
 
 export function latestStepByNode(steps: WorkflowStep[]) {

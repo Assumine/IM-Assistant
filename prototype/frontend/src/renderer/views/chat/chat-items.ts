@@ -89,7 +89,8 @@ export function mergeVotingItems(items: ChatItem[], sessions: VotingSession[]): 
   }).sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id))
   const out = [...items]
   for (const vote of votes) {
-    const source = out.findIndex((item) => entryIdOf(item) === vote.session.source_message_id)
+    const sourceId = vote.session.source_message_id
+    const source = sourceId ? out.findIndex((item) => entryIdOf(item) === sourceId) : -1
     if (source >= 0) {
       out.splice(source + 1, 0, vote)
       continue

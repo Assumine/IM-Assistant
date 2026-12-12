@@ -7,7 +7,11 @@ export interface ModuleGrantRequest {
 }
 
 const requestedEvent = 'codync:module-grant-requested'
-const waiters = new Map<ModuleKey, Set<(approved: boolean) => void>>()
+interface GrantWaiter {
+  resolve: (approved: boolean) => void
+  reject: (error: unknown) => void
+}
+const waiters = new Map<ModuleKey, Set<GrantWaiter>>()
 
 /** Tells the shell to show its one-time module approval dialog. */
 export function requestModuleGrant(detail: ModuleGrantRequest) {
@@ -16,11 +20,11 @@ export function requestModuleGrant(detail: ModuleGrantRequest) {
 
 /** Shows the approval dialog and waits while the user decides. */
 export function waitForModuleGrant(module: ModuleKey, origin: string): Promise<boolean> {
-  requestModuleGrant({ module, origin })
-  return new Promise((resolve) => {
-    const set = waiters.get(module) ?? new Set<(approved: boolean) => void>()
-    set.add(resolve)
+  return new Promise<boolean>((resolve, reject) => {
+    const set = waiters.get(module) ?? new Set<GrantWaiter>()
+    set.add({ resolve, reject })
     waiters.set(module, set)
+    requestModuleGrant({ module, origin })
   })
 }
 
@@ -31,15 +35,23 @@ export function onModuleGrantRequested(listener: (detail: ModuleGrantRequest) =>
 }
 
 async function decide(module: ModuleKey, approved: boolean) {
-  const response = await fetch(`/api/module-grants/${module}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ approved }),
-  })
-  const payload = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(payload && typeof payload === 'object' && 'error' in payload ? String(payload.error) : `HTTP ${response.status}`)
-  for (const resolve of waiters.get(module) ?? []) resolve(approved)
-  waiters.delete(module)
+  try {
+    const response = await fetch(`/api/module-grants/${module}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ approved }),
+    })
+    const payload = await response.json().catch(() => ({}))
+    if (!response.ok) throw new Error(payload && typeof payload === 'object' && 'error' in payload ? String(payload.error) : `HTTP ${response.status}`)
+    if (payload.grant?.granted !== approved) throw new Error('返回的模块授权状态与选择不一致')
+    for (const waiter of waiters.get(module) ?? []) waiter.resolve(approved)
+  } catch (error) {
+    const pending = waiters.get(module)
+    if (!pending?.size) throw error
+    for (const waiter of pending) waiter.reject(error)
+  } finally {
+    waiters.delete(module)
+  }
 }
 
 export const approveModuleGrant = (module: ModuleKey) => decide(module, true)

@@ -4,6 +4,7 @@ import {
   cloneGraphNewIds,
   connectionProblem,
   copyTitle,
+  edgeStatus,
   editMode,
   graphFromOutline,
   loopEdges,
@@ -11,13 +12,16 @@ import {
   fixedHeight,
   nodeBox,
   nodeTitle,
+  workflowBotId,
   splitJoinedInputs,
   outlineOf,
   ports,
   readingOrder,
+  researchLabel,
   validate,
   type Graph,
   type Node,
+  type WorkflowStep,
 } from './workflow.ts'
 
 function node(id: string, kind: Node['kind'], fields: Node['fields'] = {}, at = { x: 0, y: 0 }): Node {
@@ -32,6 +36,39 @@ function edge(from: string, to: string, branch?: 'yes' | 'no') {
 function graph(nodes: Node[], edges: Graph['edges'] = []): Graph {
   return { nodes, edges, strokes: [] }
 }
+
+test('research distinguishes the reviewed branches, revisions and review phase', () => {
+  const path = graph([node('gate', 'condition'), node('a', 'agent'), node('b', 'agent')],
+    [edge('gate', 'a', 'yes'), edge('gate', 'b', 'no')])
+  const plain = { id: 'path', title: '清点', enabled: true, revision: 1, updatedAt: 1 }
+  const reviewed = { ...plain, researchOwner: 'planner', verifiedRevision: 1 }
+  assert.equal(researchLabel(plain, path), undefined)
+  assert.equal(researchLabel({ ...reviewed, revision: 2 }, path), '待验证')
+  assert.equal(researchLabel({ ...reviewed, verifiedBranches: { gate: ['yes'] } }, path), '已验证 1/2 条分支')
+  assert.equal(researchLabel({ ...reviewed, verifiedBranches: { gate: ['no', 'yes'] } }, path), '已验证')
+  const runChange = { runId: 'new', review: { runId: 'new', phase: 'review_pending' } }
+  assert.equal(researchLabel({ ...reviewed, runChange }, path), '复核中')
+  runChange.review.phase = 'needs_revision'
+  assert.equal(researchLabel({ ...reviewed, runChange }, path), '需修订')
+})
+
+test('only the chosen condition line lights up and skipped targets stay idle', () => {
+  const gate: WorkflowStep = {
+    id: '1', nodeId: 'gate', requestId: 'request', attempt: 1, kind: 'condition',
+    status: 'running', input: 'text', passes: 0, truncated: false, title: 'gate',
+  }
+  const steps = new Map([['gate', gate]])
+  const yes = edge('gate', 'a', 'yes')
+  const no = edge('gate', 'b', 'no')
+  assert.equal(edgeStatus(yes, steps), 'idle')
+  assert.equal(edgeStatus(no, steps), 'idle')
+  gate.status = 'done'
+  gate.branch = 'no'
+  assert.equal(edgeStatus(yes, steps), 'idle')
+  assert.equal(edgeStatus(no, steps), 'done')
+  steps.set('b', { ...gate, id: '2', nodeId: 'b', status: 'skipped' })
+  assert.equal(edgeStatus(no, steps), 'idle')
+})
 
 test('ports match the host: triggers and prompts only emit, output only accepts, notes have neither', () => {
   assert.deepEqual(ports('trigger'), [[], ['text']])
@@ -103,6 +140,12 @@ test('an unknown kind is read only and a bad line is refused', () => {
 test('titles and a copied workflow get new ids', () => {
   assert.equal(nodeTitle(node('a', 'agent', { botId: 'b' }), (id) => (id === 'b' ? 'Ada' : undefined)), 'Ada')
   assert.equal(nodeTitle(node('a', 'agent')), 'Agent')
+  const direct = (id: string) => id === 'direct:b'
+  assert.equal(workflowBotId('b', direct), 'direct:b')
+  assert.equal(workflowBotId('direct:b', direct), 'direct:b')
+  assert.equal(workflowBotId('b', () => true), 'b')
+  assert.equal(workflowBotId('missing', direct), 'missing')
+  assert.equal(nodeTitle(node('n', 'agent', { botId: 'b' }), (id) => direct(id) ? 'Ada' : undefined), 'Ada')
   assert.equal(splitJoinedInputs('just one'), null)
   const joined = splitJoinedInputs('Input 1:\nfirst\n\nInput 2:\nsecond')
   assert.deepEqual(joined, [{ label: 'Input 1', body: 'first' }, { label: 'Input 2', body: 'second' }])

@@ -26,6 +26,7 @@ import { HostError, type HostClient } from '../client/host-client'
 import { readSharedFile } from '../../shared/files.ts'
 import { errorText } from '../lib/error-text'
 import { latestOnly } from '../lib/latest-only'
+import { VotingFeed } from '../lib/voting-feed'
 import { trNow } from '../lib/tr-now.ts'
 import { prefs } from '../lib/prefs'
 import { noteActiveDay } from '../lib/use-kofi-ask'
@@ -211,10 +212,19 @@ export class BotStore extends BotSync {
     return this.votingPermissions(groupId)
   }
 
-  async votingSession(sessionId: string): Promise<VotingSession> {
-    const response = await this.withLink((client) => client.call<unknown>('votingSession', { sessionId }))
+  readonly votingFeed = new VotingFeed((id, after) => this.readVote(id, after))
+
+  private async readVote(sessionId: string, after?: number) {
+    const response = await this.withLink((client) => client.call<unknown>('votingSession', { sessionId, after }))
+    if (asRecord(response).unchanged === true) return null
     const session = normalizeVotingSession(response)
-    if (!session) throw new Error('投票会话数据无效')
+    if (!session || session.id !== sessionId) throw new Error('投票会话数据无效')
+    return session
+  }
+
+  async votingSession(sessionId: string): Promise<VotingSession> {
+    const session = await this.readVote(sessionId)
+    if (!session) throw new Error('找不到投票记录')
     return session
   }
 
@@ -227,8 +237,11 @@ export class BotStore extends BotSync {
   }
 
   async decideVotingReport(sessionId: string, reportId: string, violation: boolean, reason?: string): Promise<VotingSession> {
-    await this.withLink((client) => client.call<unknown>('decideVotingReport', { sessionId, reportId, violation, reason }, 30_000))
-    return this.votingSession(sessionId)
+    const response = await this.withLink((client) => client.call<unknown>('decideVotingReport', { sessionId, reportId, violation, reason }, 30_000))
+    const session = normalizeVotingSession(response)
+    if (!session || session.id !== sessionId) throw new Error('裁定结果与投票记录不匹配')
+    this.votingFeed.publish(session)
+    return session
   }
 
   private dropEntry(entry: Entry) {

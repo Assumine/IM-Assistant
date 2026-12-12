@@ -1,6 +1,7 @@
 import json
 import os
 import re
+from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from pathlib import Path
 from threading import RLock
@@ -20,6 +21,20 @@ class ModelToolUnsupportedError(ModelError):
 
 class ModelInterrupted(ModelError):
     pass
+
+
+class ToolExecutor:
+    """Only a server-owned executor can receive the private continuation frame."""
+    def __init__(self, invoke):
+        self.invoke = invoke
+
+    def __call__(self, name, arguments, frame=None):
+        return self.invoke(name, arguments, frame)
+
+
+def provider_tag(provider):
+    identity = [provider.get(key) for key in ("id", "base_url", "model")]
+    return sha256(json.dumps(identity, ensure_ascii=False).encode()).hexdigest()
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -347,6 +362,22 @@ class Models:
         ]
         return self._reply(provider, messages, timeout=timeout)
 
+    def review_once(self, model_id, tag, messages, timeout):
+        """A single isolated request, pinned to the explicitly selected model configuration."""
+        with self._lock:
+            provider = self.providers.get(model_id)
+        if not provider or provider_tag(provider) != tag:
+            raise ModelError("审核模型配置已变化")
+        result = self._complete(provider, messages, timeout=timeout)
+        if result.get("tool_calls") or result.get("function_call"):
+            raise ModelError("审核不支持调用工具")
+        return result.get("content")
+
+    def matches_provider(self, model_id, tag):
+        with self._lock:
+            provider = self.providers.get(model_id)
+            return bool(provider and provider_tag(provider) == tag)
+
     def respond_with_tools(self, bot, history, tools, execute, instructions_extra="", should_stop=None):
         model_id = bot["model_id"]
         if model_id in {model["id"] for model in DEMO_MODELS}:
@@ -376,6 +407,25 @@ class Models:
         except ModelToolUnsupportedError:
             # Only capability failures use the plain reply path. A timeout is not a reason to repeat the request.
             return self._reply(provider, messages)[:12000]
+        return self._tool_loop(provider, messages, tools, execute, stopped, message)
+
+    def resume_tools(self, bot, frame, receipt, tools, execute, should_stop):
+        """Supply the missing tool receipt, never start another turn from the user prompt."""
+        with self._lock:
+            provider = self.providers.get(bot["model_id"])
+        if not provider or provider_tag(provider) != frame["provider"]:
+            raise ModelError("模型接入地址或型号已变更")
+        messages, index = frame["messages"], frame["index"]
+        assistant = messages[-1 - index]
+        call = assistant["tool_calls"][index]
+        if (assistant["role"] != "assistant" or call["function"]["name"] != "sandbox_exec"
+                or not call.get("id") or call["id"] != frame["call_id"]):
+            raise ModelError("审批对应的工具调用已失效")
+        messages.append({"role": "tool", "tool_call_id": call["id"],
+                         "content": json.dumps(receipt, ensure_ascii=False)})
+        return self._tool_loop(provider, messages, tools, execute, should_stop, assistant, start=index + 1)
+
+    def _tool_loop(self, provider, messages, tools, execute, stopped, message, *, start=0):
         while True:
             tool_calls = message.get("tool_calls")
             if not isinstance(tool_calls, list) or not tool_calls:
@@ -385,12 +435,21 @@ class Models:
                 if not isinstance(content, str) or not content.strip():
                     raise ModelError("模型未返回可显示的文字")
                 return content.strip()[:12000]
-            messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
-            for call in tool_calls:
+            if not start:
+                if isinstance(execute, ToolExecutor) and any(
+                        isinstance(item, dict) and isinstance(item.get("function"), dict)
+                        and item["function"].get("name") == "sandbox_exec" for item in tool_calls):
+                    # In an ambiguous batch no receipt can be bound safely, even for earlier calls.
+                    ids = [item.get("id") if isinstance(item, dict) else None for item in tool_calls]
+                    if any(not isinstance(key, str) or not key.strip() for key in ids) or len(ids) != len(set(ids)):
+                        raise ModelError("本轮工具调用编号缺失或重复，操作未执行")
+                messages.append({"role": "assistant", "content": message.get("content") or "", "tool_calls": tool_calls})
+            for index in range(start, len(tool_calls)):
+                call = tool_calls[index]
                 if stopped():
                     raise ModelInterrupted("模型回答已中断")
                 if not isinstance(call, dict) or not isinstance(call.get("function"), dict):
-                    continue
+                    raise ModelError("模型工具调用格式无效")
                 call_id = call.get("id")
                 name = call["function"].get("name")
                 raw_arguments = call["function"].get("arguments") or "{}"
@@ -398,13 +457,19 @@ class Models:
                     arguments = json.loads(raw_arguments) if isinstance(raw_arguments, str) else raw_arguments
                     if not isinstance(arguments, dict):
                         raise ValueError("arguments must be an object")
-                    result = execute(name, arguments)
+                    if isinstance(execute, ToolExecutor) and name == "sandbox_exec":
+                        frame = {"provider": provider_tag(provider), "messages": messages,
+                                 "index": index, "call_id": call_id}
+                        result = execute(name, arguments, frame)
+                    else:
+                        result = execute(name, arguments)
                     content = json.dumps(result, ensure_ascii=False)
                 except ModelInterrupted:
                     raise
                 except Exception as error:
                     content = json.dumps({"error": str(error)}, ensure_ascii=False)
                 messages.append({"role": "tool", "tool_call_id": call_id, "content": content[:30000]})
+            start = 0
             if stopped():
                 raise ModelInterrupted("模型回答已中断")
             message = self._complete(provider, messages, tools=tools)

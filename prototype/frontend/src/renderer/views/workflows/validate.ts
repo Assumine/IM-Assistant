@@ -1,7 +1,7 @@
 import {
   ALIGNS, MAX_COORD, MAX_EDGES, MAX_FIELD_CHARS, MAX_FIELD_KEYS, MAX_GRAPH_BYTES, MAX_KEY_LEN, MAX_NODES, MAX_SIZE,
   MAX_STROKE_POINTS, MAX_STROKES, NOTE_TONES, SHAPES,
-  fieldString, isAnnotation, isNodeKind, ports,
+  fieldString, isAnnotation, isNodeKind, ports, workflowBotId,
   type BotState, type Graph, type GraphProblem, type Node, type NodeKind,
 } from './workflow.ts'
 
@@ -147,7 +147,7 @@ function checkTrigger(node: Node): GraphProblem | null {
 function checkBot(id: string, bots: (id: string) => BotState, required: boolean): GraphProblem | null {
   const trimmed = id.trim()
   if (!trimmed) return required ? problem('field', 'Choose a bot for this step') : null
-  const state = bots(trimmed)
+  const state = bots(workflowBotId(trimmed, (key) => bots(key) !== 'missing'))
   if (state === 'group') return problem('field', "A group can't run this step")
   if (state === 'missing') return problem('field', 'Choose a bot for this step')
   return null

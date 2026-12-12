@@ -64,7 +64,7 @@ export function BotEditorView({ draft: initial }: { draft: BotDraft }) {
       />
       <div className="bot-editor-body">
         <BotSettingsForm draft={draft} onChange={setDraft} error={error} plugins={plugins}
-          localSettings={savedBot ? <PrototypeInspector bot={savedBot} /> : undefined} />
+          localSettings={savedBot ? <PrototypeInspector key={savedBot.id} bot={savedBot} /> : undefined} />
       </div>
     </SheetPage>
   )
@@ -104,7 +104,7 @@ export function BotSettingsPanel({ botId }: { botId: string }) {
   const bot = store.bots.get(botId)
   return draft && bot ? (
     <BotSettingsForm draft={draft} onChange={change} error={error} plugins={plugins} inspector
-      localSettings={<PrototypeInspector bot={bot} />} />
+      localSettings={<PrototypeInspector key={bot.id} bot={bot} />} />
   ) : null
 }
 

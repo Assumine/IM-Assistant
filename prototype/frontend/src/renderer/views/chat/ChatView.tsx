@@ -48,6 +48,7 @@ import { ArtifactView } from '../library/ArtifactView'
 import { useDoubleEsc } from './double-esc'
 import { canRewind } from '@shared/rewind'
 import type { VotingPermissions, VotingSession } from '@shared/voting'
+import { useVotingIndex } from '../voting/useVoting'
 import { RewindDialog, type RewindTarget } from './RewindDialog'
 import './chat.css'
 import './composer.css'
@@ -331,64 +332,27 @@ const Transcript = memo(function Transcript({ botId, reveal, openTrace, onReply,
   const [votingSessions, setVotingSessions] = useState<VotingSession[]>([])
   const [votingPermissions, setVotingPermissions] = useState<VotingPermissions>({ granted_bot_ids: [], requests: [] })
   const [votingRefresh, setVotingRefresh] = useState(0)
+  const votingIndex = useVotingIndex()
   useEffect(() => {
-    if (!groupId) {
-      setVotingSessions([])
-      return
-    }
+    setVotingSessions([])
+    setVotingPermissions({ granted_bot_ids: [], requests: [] })
+  }, [groupId])
+  useEffect(() => {
+    if (!groupId) return
     let stopped = false
-    let timer: number | undefined
-    let busy = false
-    const pull = async () => {
-      if (busy || stopped) return
-      busy = true
-      try {
-        const next = await store.votingSessions(groupId)
-        if (!stopped) {
-          setVotingSessions((current) => {
-            const same = current.length === next.length && current.every((item, index) => {
-              const other = next[index]
-              return other?.id === item.id && other.status === item.status && other.phase === item.phase
-            })
-            return same ? current : next
-          })
-        }
-      } catch {
-        // An older host simply has no vote store. The group still runs as an ordinary chat.
-      } finally {
-        busy = false
-        if (!stopped) timer = window.setTimeout(() => void pull(), 2000)
+    let retry: number | undefined
+    const refresh = async () => {
+      const [list, access] = await Promise.allSettled([store.votingSessions(groupId), store.votingPermissions(groupId)])
+      if (stopped) return
+      if (list.status === 'fulfilled') setVotingSessions(list.value)
+      if (access.status === 'fulfilled') setVotingPermissions(access.value)
+      if (votingIndex && (list.status === 'rejected' || access.status === 'rejected')) {
+        retry = window.setTimeout(refresh, 4000)
       }
     }
-    void pull()
-    return () => {
-      stopped = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [groupId, store, votingRefresh])
-  useEffect(() => {
-    if (!groupId) {
-      setVotingPermissions({ granted_bot_ids: [], requests: [] })
-      return
-    }
-    let stopped = false
-    let busy = false
-    const pull = async () => {
-      if (busy || stopped) return
-      busy = true
-      try {
-        const next = await store.votingPermissions(groupId)
-        if (!stopped) setVotingPermissions(next)
-      } catch {
-        // An older host has no group-scoped vote permissions; the group still runs as an ordinary chat.
-      } finally {
-        busy = false
-      }
-    }
-    void pull()
-    const timer = window.setInterval(() => void pull(), 2000)
-    return () => { stopped = true; window.clearInterval(timer) }
-  }, [groupId, store, votingRefresh])
+    void refresh()
+    return () => { stopped = true; window.clearTimeout(retry) }
+  }, [groupId, store, votingRefresh, votingIndex])
   const pendingVotingPermissions = useMemo(
     () => votingPermissions.requests.filter((request) => request.status === 'pending'),
     [votingPermissions],

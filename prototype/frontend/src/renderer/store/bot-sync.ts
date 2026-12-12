@@ -512,10 +512,13 @@ export class BotSync extends BotMirror {
     const session = this.workflowSession
     // A run opened from history is not "live", but it still has to hear that it finished
     // or that its stop landed. Otherwise the canvas stays on the snapshot from when it was opened.
-    if (session && session.id === event.workflowId && event.runId && (session.followLive || session.runId === event.runId)) {
-      void this.pullWorkflowRun(event.runId)
+    if (!session || session.id !== event.workflowId) return
+    if (event.runId && (session.followLive || session.runId === event.runId || (session.runId && event.change === 'run'))) {
+      // A compact sync can coalesce concurrent runs on the same canvas.
+      // Refresh the run on screen even if another run changed last.
+      void this.pullWorkflowRun(session.runId ?? event.runId)
     }
-    if (session && session.id === event.workflowId && !event.runId && event.stepId) void this.pullWorkflowSoloStep(event.workflowId, event.stepId)
+    if (!event.runId && event.stepId) void this.pullWorkflowSoloStep(event.workflowId, event.stepId)
   }
 
   private async pullWorkflowSoloStep(workflowId: string, stepId: string) {
@@ -550,13 +553,14 @@ export class BotSync extends BotMirror {
 
   private async pullWorkflowRun(runId: string) {
     const client = this.live
-    if (!client) return
+    const workflowId = this.workflowSession?.id
+    if (!client || !workflowId) return
     const token = ++this.workflowRunToken
     try {
       const { run } = await fetchWorkflowRun(client, runId)
       if (token !== this.workflowRunToken || this.retired) return
       const session = this.workflowSession
-      if (!session) return
+      if (!session || session.id !== workflowId) return
       const watching = session.followLive || session.runId === runId
       if (!watching) return
       if (session.followLive && session.runId && session.runId !== runId) return

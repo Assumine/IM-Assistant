@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useState } from 'react'
+import { Fragment, useEffect, useState, useSyncExternalStore } from 'react'
 import type { Screen } from '@shared/analytics'
 import { APPEARANCES, type Appearance } from '@shared/appearance'
 import { islandLabel } from '@shared/island'
@@ -29,6 +29,7 @@ import { BotTransferSection } from './BotTransferSection'
 import { HiddenBotsSection } from './HiddenBotsSection'
 import { ModelRegistrySettings } from './ModelRegistrySettings'
 import { SandboxConsole } from './SandboxConsole'
+import { sandboxRequests, subscribeSandboxRequests } from '../../lib/sandbox'
 
 /** The chat window's settings pages. Computers, Network and Usage are each an entry of the window's rail; the rest
  * are the Settings entry's, listed in its sidebar (ChatGPT's settings layout). */
@@ -38,7 +39,7 @@ const thisComputer = isMac ? 'This Mac' : 'This computer'
 const pages: { id: SettingsPage; title: string; group: string; icon: string }[] = [
   { id: 'general', title: 'General', group: 'Personal', icon: 'gearshape' },
   { id: 'models', title: '模型', group: thisComputer, icon: 'cpu' },
-  { id: 'sandbox', title: '沙盒', group: thisComputer, icon: 'terminal' },
+  { id: 'sandbox', title: '沙盒', group: thisComputer, icon: 'lock.shield' },
   { id: 'computers', title: 'Computers & devices', group: thisComputer, icon: 'desktopcomputer' },
   { id: 'network', title: 'Network', group: thisComputer, icon: 'codync.network' },
   { id: 'access', title: 'Computer access', group: thisComputer, icon: 'hand.raised' },
@@ -56,6 +57,7 @@ const OWN_ENTRY: readonly SettingsPage[] = ['computers', 'network']
 export function SettingsView({ page, setPage }: { page: SettingsPage; setPage: (page: SettingsPage) => void }) {
   const tr = useTr()
   const current = pages.find((p) => p.id === page)!
+  const pending = useSyncExternalStore(subscribeSandboxRequests, sandboxRequests)
   const listed = pages.filter((p) => !OWN_ENTRY.includes(p.id))
   useScreenViewed(pageScreens[page])
   return (
@@ -71,6 +73,7 @@ export function SettingsView({ page, setPage }: { page: SettingsPage; setPage: (
                     <Icon name={item.icon} size={13} />
                   </IconSlot>
                   <Text truncate grow>{tr(item.title)}</Text>
+                  {item.id === 'sandbox' && pending.length ? <Text tone="attention" tabular>{pending.length}</Text> : null}
                 </button>
               ))}
             </Fragment>

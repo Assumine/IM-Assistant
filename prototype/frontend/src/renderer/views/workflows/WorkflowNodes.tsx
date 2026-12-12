@@ -4,6 +4,7 @@ import { Icon } from '../../components/Icon'
 import { HStack, VStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { useTr } from '../../lib/use-language'
+import { SandboxReview } from '../SandboxReview'
 import { WorkflowFields } from './WorkflowFields'
 import { readingOrder } from './outline'
 import { fieldString, fixedHeight, isAnnotation, ports, splitJoinedInputs, type Branch, type Graph, type Node, type WorkflowStep } from './workflow'
@@ -28,7 +29,7 @@ export function WorkflowNodes({ graph, selected, steps, readOnly, now, onEdit, o
   now: number
   onEdit: (node: Node) => void
   onRunFrom: (nodeId: string) => void
-  onRunStep: (nodeId: string) => void
+  onRunStep?: (nodeId: string) => void
   onRetry: (stepId: string) => void
   onDecide: (stepId: string, approved: boolean) => void
   onStopStep: (stepId: string) => void
@@ -78,13 +79,13 @@ export function WorkflowNodes({ graph, selected, steps, readOnly, now, onEdit, o
                 <Icon name="play.fill" size={12} />
               </Button>
             ) : null}
-            {node.kind === 'agent' && !readOnly ? (
+            {node.kind === 'agent' && !readOnly && onRunStep ? (
               <Button className="workflow-run" disabled={!fieldString(node.fields, 'botId') || !fieldString(node.fields, 'task').trim()} onClick={() => onRunStep(node.id)}>
                 <span>{tr('Run step')}</span>
                 <Icon name="play.fill" size={12} />
               </Button>
             ) : null}
-            {node.kind === 'output' && !readOnly ? (
+            {node.kind === 'output' && !readOnly && onRunStep ? (
               <Button className="workflow-run" disabled={!fed} onClick={() => onRunStep(node.id)}>
                 <span>{tr('Run')}</span>
                 <Icon name="play.fill" size={12} />
@@ -174,11 +175,17 @@ function StepResult({ kind, step, now, onRetry, onDecide, onStop }: {
     return (
       <VStack gap={4} className="workflow-result">
         <Text size="caption" tone="danger">{step.error || 'Failed'}</Text>
-        <Button kind="secondary" onClick={() => onRetry(step.id)}>Retry</Button>
+        {kind !== 'approval' && <Button kind="secondary" onClick={() => onRetry(step.id)}>Retry</Button>}
       </VStack>
     )
   }
   if (step.status === 'approval') {
+    if (step.sandboxRequest) return (
+      <HStack gap={8} className="workflow-result">
+        <SandboxReview id={step.sandboxRequest} />
+        <Button kind="secondary" onClick={() => onStop(step.id)}>Stop</Button>
+      </HStack>
+    )
     return (
       <HStack gap={8} className="workflow-result">
         <Button onClick={() => onDecide(step.id, true)}>Approve</Button>

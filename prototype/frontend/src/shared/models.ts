@@ -507,6 +507,8 @@ export interface ModelFallback {
 export type DecisionStatus = 'pending' | 'answered' | 'expired'
 
 export interface EntryData {
+  /** File operations can be reviewed in place. The preview is never part of a chat entry. */
+  sandboxRequest?: string
   /** Structured conversation data added to the existing team-tool notice. */
   botMessage?: BotMessage
   /** notice: the agent summarized its context; kept out of the chat. */

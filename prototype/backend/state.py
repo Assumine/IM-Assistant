@@ -10,52 +10,18 @@ from threading import Lock, Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
-from models import ModelError, ModelInterrupted
+import sandbox_review
+from api_fields import ApiError, boolean, find, now, text_field
+from models import ModelError, ModelInterrupted, ToolExecutor
+from research import Research, ResearchHandoff, RESEARCH_TOOLS, RESEARCH_INSTRUCTIONS, research_allowed
+from sandbox import READ_ONLY_TOOL, SANDBOX_TOOL, Sandbox, access as sandbox_access
+from sandbox_flow import SandboxFlow, SandboxHandoff, Source
 from voting import Voting, VotingSession, mentions_bot
+from workflow import WorkflowPlan, condition_branch
 
 
 REACTION_EMOJIS = ("👍", "❤️", "😂", "🎉", "👀", "✅")
 INITIAL_CHAT_PAGE = 40
-
-
-class ApiError(Exception):
-    def __init__(self, message, status=400, *, code=None, details=None):
-        super().__init__(message)
-        self.status = status
-        self.code = code
-        self.details = details or {}
-
-    def payload(self):
-        result = {"error": str(self)}
-        if self.code:
-            result["code"] = self.code
-        result.update(self.details)
-        return result
-
-
-def now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-
-
-def find(items, item_id, label):
-    for item in items:
-        if item["id"] == item_id:
-            return item
-    raise ApiError(f"找不到{label}", 404)
-
-
-def text_field(value, label, limit, *, optional=False):
-    if optional and value is None:
-        return ""
-    if not isinstance(value, str) or len(value.strip()) > limit or (not optional and not value.strip()):
-        raise ApiError(f"{label}必须是有效文字（最多 {limit} 字）")
-    return value.strip()
-
-
-def boolean(value, label):
-    if type(value) is not bool:
-        raise ApiError(f"{label}必须为布尔值")
-    return value
 
 
 def message_nonce(value, label="消息编号"):
@@ -88,7 +54,7 @@ AGENT_TOOLS = [
     {"type": "function", "function": {"name": "threads_create", "description": "创建并执行一个长期任务 Thread。适合需要多步规划、持续执行或回传结果的任务。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "text": {"type": "string"}}, "required": ["text"]}}},
     {"type": "function", "function": {"name": "threads_message", "description": "向已有 Thread 追加指令并继续执行。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"thread_id": {"type": "string"}, "text": {"type": "string"}}, "required": ["thread_id", "text"]}}},
     {"type": "function", "function": {"name": "threads_stop", "description": "停止一个仍在执行的 Thread。", "parameters": {"type": "object", "properties": {"thread_id": {"type": "string"}}, "required": ["thread_id"]}}},
-    {"type": "function", "function": {"name": "workflows_list", "description": "列出工作流。", "parameters": {"type": "object", "properties": {}}}},
+    {"type": "function", "function": {"name": "workflows_list", "description": "列出自己的工作流和用户提供的模板。只可修改或删除自己创建的画布。", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "workflows_get", "description": "读取工作流详情。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}}, "required": ["workflow_id"]}}},
     {"type": "function", "function": {"name": "workflows_create", "description": "创建并保存一个工作流画布。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "graph": {"type": "object"}}, "required": ["title", "graph"]}}},
     {"type": "function", "function": {"name": "workflows_update", "description": "修改工作流名称、启用状态或画布。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}, "title": {"type": "string"}, "enabled": {"type": "boolean"}, "graph": {"type": "object"}, "base_revision": {"type": "integer"}}, "required": ["workflow_id"]}}},
@@ -98,20 +64,22 @@ AGENT_TOOLS = [
     {"type": "function", "function": {"name": "workflows_stop", "description": "停止一个工作流运行。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"run_id": {"type": "string"}}, "required": ["run_id"]}}},
     {"type": "function", "function": {"name": "workflows_decide_step", "description": "批准或拒绝工作流中的审批步骤。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"step_id": {"type": "string"}, "approved": {"type": "boolean"}}, "required": ["step_id", "approved"]}}},
     {"type": "function", "function": {"name": "workflows_retry_step", "description": "重试失败的工作流步骤。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"step_id": {"type": "string"}}, "required": ["step_id"]}}},
-    {"type": "function", "function": {"name": "sandbox_exec", "description": "在服务端隔离工作目录中运行一条命令，并返回 exit_code、stdout、stderr。默认超时 60 秒；你可以按任务需要传入 timeout_ms，取值范围 100 到 600000 毫秒（最长 10 分钟）。", "parameters": {"type": "object", "properties": {"command": {"type": "string", "description": "要执行的命令"}, "timeout_ms": {"type": "integer", "description": "本次执行超时毫秒数，默认 60000，最大 600000"}, "output_limit_bytes": {"type": "integer", "description": "标准输出和错误输出的总上限，默认 65536，最大 262144"}}, "required": ["command"]}}},
+    SANDBOX_TOOL,
 ]
 
 CAPABILITIES = {
     "threads.manage": {"name": "Threads", "risk": "medium"},
     "workflows.manage": {"name": "工作流", "risk": "medium"},
-    "sandbox.exec": {"name": "服务端沙盒", "risk": "medium"},
+    "sandbox.exec": {"name": "独立文件沙盒", "risk": "medium"},
     "bots.manage": {"name": "管理 Bot", "risk": "high"},
     "capabilities.manage": {"name": "分配能力", "risk": "high"},
     "models.read": {"name": "读取模型目录", "risk": "low"},
+    "research.manage": {"name": "自主研究", "risk": "medium", "ownerOnly": True},
 }
-DEFAULT_BOT_CAPABILITIES = ["threads.manage", "workflows.manage", "sandbox.exec", "models.read"]
+DEFAULT_BOT_CAPABILITIES = ["threads.manage", "sandbox.exec", "models.read"]
 MANAGER_CAPABILITIES = [*DEFAULT_BOT_CAPABILITIES, "bots.manage", "capabilities.manage"]
 TOOL_CAPABILITIES = {
+    **{name: "research.manage" for name in RESEARCH_TOOLS},
     "threads_list": "threads.manage", "threads_get": "threads.manage",
     "threads_create": "threads.manage", "threads_message": "threads.manage", "threads_stop": "threads.manage",
     "workflows_list": "workflows.manage", "workflows_get": "workflows.manage",
@@ -168,10 +136,11 @@ ACTIONS = {
 
 
 class Workspace:
-    def __init__(self, database, models, seed_data=None, sandbox_executor=None):
+    def __init__(self, database, models, seed_data=None, *, sandbox_reviewer=None):
         self.database = database
         self.models = models
-        self.sandbox_executor = sandbox_executor
+        self.sandbox = Sandbox(self, sandbox_reviewer)
+        self.sandbox_flow = SandboxFlow(self)
         initial = seed() if seed_data is None else seed_data
         self.conversation_locks = {}
         self.locks_guard = Lock()
@@ -184,6 +153,8 @@ class Workspace:
         self.upload_locks_guard = Lock()
         database.parent.mkdir(parents=True, exist_ok=True)
         with closing(sqlite3.connect(database)) as db, db:
+            self.sandbox.install(db)
+            self.sandbox_flow.install(db)
             db.execute("CREATE TABLE IF NOT EXISTS workspace (id INTEGER PRIMARY KEY CHECK (id=1), payload TEXT NOT NULL)")
             db.execute("INSERT OR IGNORE INTO workspace VALUES (1, ?)", (json.dumps(initial, ensure_ascii=False),))
             db.execute(
@@ -220,6 +191,7 @@ class Workspace:
                     self.store_message(db, message)
             db.execute("UPDATE workspace SET payload=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
         self.voting = Voting(self)
+        self.research = Research(self)
 
     @contextmanager
     def transaction(self, write=False):
@@ -234,11 +206,25 @@ class Workspace:
 
     @contextmanager
     def state(self, write=False):
+        if not write:
+            with self.transaction() as db:
+                if not self.sandbox.due(db):
+                    yield db, self.read_workspace(db)
+                    return
+            # Only an overdue request needs a writer. Finalize it before opening the
+            # client snapshot, so a later sync sees the same notice and state version.
+            with self.state(write=True):
+                pass
+            with self.transaction() as db:
+                yield db, self.read_workspace(db)
+            return
         with self.transaction(write) as db:
             data = self.read_workspace(db)
+            self.sandbox.expire(db)
+            self.sandbox_flow.sync(db, data)
             yield db, data
-            if write:
-                db.execute("UPDATE workspace SET payload=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
+            self.sandbox_flow.sync(db, data)
+            db.execute("UPDATE workspace SET payload=? WHERE id=1", (json.dumps(data, ensure_ascii=False),))
 
     @staticmethod
     def read_workspace(db):
@@ -246,7 +232,7 @@ class Workspace:
 
     def snapshot(self, compact=False):
         with self.state() as (db, data):
-            data = self.snapshot_metadata(data)
+            data = self.snapshot_metadata(db, data)
             if not compact:
                 messages = [self.message_record(row) for row in db.execute("SELECT sequence, payload FROM messages ORDER BY sequence")]
                 cursor = messages[-1]["sequence"] if messages else 0
@@ -259,7 +245,7 @@ class Workspace:
             return {**metadata, "messages": messages, "message_revision": revision,
                     "state_version": self.sync_state_version(metadata)}
 
-    def snapshot_metadata(self, data):
+    def snapshot_metadata(self, db, data):
         with self.activity_lock:
             bot_activity = {bot_id: dict(activity) for bot_id, activity in self.bot_activity.items()}
         grants = self._module_grants(data)
@@ -267,24 +253,32 @@ class Workspace:
             bot.setdefault("manage_team", False)
             bot.pop("allow_voting", None)
             bot.setdefault("created_by", None)
-            bot.setdefault("capabilities", list(DEFAULT_BOT_CAPABILITIES))
-            if bot.get("manage_team"):
-                bot["capabilities"] = sorted(set(bot["capabilities"]) | {"bots.manage", "capabilities.manage"})
+            bot["capabilities"] = sorted(self.effective_capabilities(bot))
         return {**data, "models": self.models.public(), "workflows": data.get("workflows", []),
                 "moduleGrants": grants, "moduleApprovalRequests": data.get("moduleApprovalRequests", []),
+                "sandboxPending": self.sandbox.pending_ids(db),
+                "votingIndex": self.voting.index_revision,
                 "botActivity": bot_activity, "capabilities": [{"id": key, **value} for key, value in CAPABILITIES.items()],
                 "demo_execution": False}
 
     @staticmethod
     def sync_metadata(data):
-        keys = ("bots", "groups", "conversations", "devices", "models", "moduleGrants", "botActivity")
+        keys = ("bots", "groups", "conversations", "devices", "models", "moduleGrants", "botActivity", "sandboxPending")
         metadata = {key: data[key] for key in keys}
+        metadata["votingIndex"] = data["votingIndex"]
+        # Coalesce changes per canvas. Sync clients fetch only their open run,
+        # never all step inputs, model results or graph snapshots.
+        metadata["workflowActivity"] = {
+            item["id"]: item["runChange"] for item in data.get("workflows", []) if item.get("runChange")
+        }
         metadata["moduleApprovalRequests"] = [request for request in data["moduleApprovalRequests"]
                                               if request["status"] == "pending"]
         metadata["tasks"] = []
         for task in data.get("tasks", []):
-            summary = {key: value for key, value in task.items() if key != "threadMessages"}
+            summary = {key: value for key, value in task.items() if key not in ("threadMessages", "researchHistory")}
             if task["action"] == "thread":
+                if "research" in task:
+                    summary["research"] = {key: task["research"].get(key) for key in ("phase", "workflowId", "runId", "revision")}
                 summary["threadMessageCount"] = len(task.get("threadMessages", []))
                 if summary.get("result"):
                     summary["result"] = summary["result"][:240]
@@ -298,7 +292,7 @@ class Workspace:
     def sync(self, after, state_version):
         limit = 100
         with self.state() as (db, data):
-            metadata = self.sync_metadata(self.snapshot_metadata(data))
+            metadata = self.sync_metadata(self.snapshot_metadata(db, data))
             version = self.sync_state_version(metadata)
             rows = db.execute("""SELECT changes.revision, changes.message_id, changes.conversation_id,
                                         messages.sequence, messages.payload, quoted.payload
@@ -351,7 +345,7 @@ class Workspace:
         messages = [self.message_record(row) for row in rows[:limit]]
         return {"messages": messages, "cursor": messages[-1]["sequence"] if messages else after, "has_more": len(rows) > limit}
 
-    def bot_fields(self, data, payload):
+    def bot_fields(self, data, payload, current=None):
         fields = {}
         if "name" in payload:
             fields["name"] = text_field(payload["name"], "Bot 名称", 48)
@@ -362,6 +356,17 @@ class Workspace:
             if model_id not in self.models.ids:
                 raise ApiError("请选择已配置的模型")
             fields["model_id"] = model_id
+            if current and model_id != current.get("model_id"):
+                fields["research_model_id"] = None
+        if "research_enabled" in payload:
+            enabled = boolean(payload["research_enabled"], "自主研究")
+            model_id = fields.get("model_id", (current or {}).get("model_id"))
+            if enabled:
+                if not model_id or model_id not in self.models.ids:
+                    raise ApiError("请先为自主研究选择模型")
+                self.require_module_grant(data, "threads")
+                self.require_module_grant(data, "workflows")
+            fields["research_model_id"] = model_id if enabled else None
         if "device_id" in payload:
             device_id = payload["device_id"] or None
             if device_id is not None:
@@ -385,6 +390,19 @@ class Workspace:
             fields["manage_team"] = boolean(payload["manage_team"], "管理团队权限")
         if "capabilities" in payload:
             fields["capabilities"] = self.validate_capabilities(payload["capabilities"])
+        if "sandbox_access" in payload:
+            mode = payload["sandbox_access"]
+            if mode not in ("off", "read", "edit"):
+                raise ApiError("请选择关闭、只读或可编辑")
+            fields["sandbox_access"] = mode
+            if mode != "off":
+                caps = fields.get("capabilities", (current or {}).get("capabilities", DEFAULT_BOT_CAPABILITIES))
+                fields["capabilities"] = sorted(set(caps) | {"sandbox.exec"})
+        bot = {**(current or {}), **fields}
+        if "sandbox_reviewers" in payload:
+            fields.update(sandbox_review.configure(self.models.public(), bot, payload["sandbox_reviewers"]))
+        elif "model_id" in fields and bot.get("sandbox_reviewers") and not sandbox_review.valid(self.models.public(), bot):
+            raise ApiError("请先在沙盒中调整审核模型，Bot 不能审核自己", 409)
         return fields
 
     @staticmethod
@@ -394,6 +412,8 @@ class Workspace:
         unknown = set(value) - set(CAPABILITIES)
         if unknown:
             raise ApiError(f"未知能力：{', '.join(sorted(unknown))}")
+        if "research.manage" in value:
+            raise ApiError("自主研究须由用户为具体 Bot 和模型单独授权", 403, code="capability_denied")
         return list(dict.fromkeys(value))
 
     @staticmethod
@@ -402,11 +422,21 @@ class Workspace:
         capabilities = DEFAULT_BOT_CAPABILITIES if stored is None else stored
         if bot.get("manage_team"):
             capabilities = [*capabilities, "bots.manage", "capabilities.manage"]
-        return set(capabilities)
+        allowed = set(capabilities) - {"research.manage"}
+        if sandbox_access(bot) == "off":
+            allowed.discard("sandbox.exec")
+        if research_allowed(bot):
+            allowed.add("research.manage")
+        return allowed
 
-    def tools_for_bot(self, bot):
+    def tools_for_bot(self, bot, *, research=True):
         allowed = self.effective_capabilities(bot)
-        return [tool for tool in AGENT_TOOLS if TOOL_CAPABILITIES.get(tool["function"]["name"]) in allowed]
+        tools = [tool for tool in AGENT_TOOLS if TOOL_CAPABILITIES.get(tool["function"]["name"]) in allowed]
+        if sandbox_access(bot) == "read":
+            tools = [READ_ONLY_TOOL if tool is SANDBOX_TOOL else tool for tool in tools]
+        if research and "research.manage" in allowed:
+            tools.extend(RESEARCH_TOOLS.values())
+        return tools
 
     def require_capability(self, bot, capability):
         if capability not in self.effective_capabilities(bot):
@@ -458,16 +488,26 @@ class Workspace:
             return {"bot": {**bot, "capabilities": sorted(self.effective_capabilities(bot))}}
 
     def manager_create_bot(self, manager_id, payload):
+        if "sandbox_access" in payload or "sandbox_reviewers" in payload:
+            raise ApiError("沙盒权限和审核模型只能由用户设置", 403)
+        if "research_enabled" in payload:
+            raise ApiError("管理 Bot 不能代替用户开启自主研究", 403)
         with self.state() as (_, data):
             manager = self.require_manager(data, manager_id)
             manager_caps = self.effective_capabilities(manager)
         capabilities = self.validate_capabilities(payload.get("capabilities", []))
         if set(capabilities) - manager_caps:
             raise ApiError("不能授予管理 Bot 自身没有的能力", 403, code="capability_denied")
+        if "sandbox.exec" in capabilities and sandbox_access(manager) == "read":
+            payload = {**payload, "sandbox_access": "read"}
         created = self.create_bot({**payload, "capabilities": capabilities, "manage_team": False}, created_by=manager_id)
         return {"bot": created}
 
     def manager_update_bot(self, manager_id, payload):
+        if "sandbox_access" in payload or "sandbox_reviewers" in payload:
+            raise ApiError("沙盒权限和审核模型只能由用户设置", 403)
+        if "research_enabled" in payload:
+            raise ApiError("管理 Bot 不能代替用户更改自主研究授权", 403)
         bot_id = text_field(payload.get("bot_id"), "Bot", 150)
         with self.state() as (_, data):
             manager = self.require_manager(data, manager_id)
@@ -479,25 +519,29 @@ class Workspace:
             if set(capabilities) - manager_caps:
                 raise ApiError("不能授予管理 Bot 自身没有的能力", 403, code="capability_denied")
             update["capabilities"] = capabilities
-        return {"bot": self.update_bot(bot_id, update)}
+        return {"bot": self.update_bot(bot_id, update, manager_id=manager_id)}
 
     def manager_delete_bot(self, manager_id, bot_id):
         with self.state() as (_, data):
             manager = self.require_manager(data, manager_id)
             self.manager_target(data, manager, bot_id)
-        return self.delete_bot(bot_id)
+        return self.delete_bot(bot_id, manager_id=manager_id)
 
     def manager_set_capabilities(self, manager_id, payload, *, grant):
         bot_id = text_field(payload.get("bot_id"), "Bot", 150)
         requested = self.validate_capabilities(payload.get("capabilities"))
-        with self.state(write=True) as (_, data):
+        with self.state(write=True) as (db, data):
             manager = self.require_manager(data, manager_id)
             target = self.manager_target(data, manager, bot_id)
             manager_caps = self.effective_capabilities(manager)
             if grant and set(requested) - manager_caps:
                 raise ApiError("不能授予管理 Bot 自身没有的能力", 403, code="capability_denied")
             current = set(target.get("capabilities", DEFAULT_BOT_CAPABILITIES))
+            if grant and "sandbox.exec" in requested and sandbox_access(manager) == "read" and sandbox_access(target) == "edit":
+                raise ApiError("只读 Bot 不能授予沙盒写入权限", 403)
             target["capabilities"] = sorted((current | set(requested)) if grant else (current - set(requested)))
+            if ("sandbox.exec" in current) != ("sandbox.exec" in target["capabilities"]):
+                self.sandbox.policy_changed(db, target)
             return {"bot": {**target, "capabilities": sorted(self.effective_capabilities(target))}}
 
 
@@ -526,10 +570,33 @@ class Workspace:
                 group["member_ids"].append(bot["id"])
             return bot
 
-    def update_bot(self, bot_id, payload):
-        with self.state(write=True) as (_, data):
+    def update_bot(self, bot_id, payload, *, manager_id=None):
+        with self.state(write=True) as (db, data):
             bot = find(data["bots"], bot_id, "Bot")
-            bot.update(self.bot_fields(data, payload))
+            if manager_id:
+                if "sandbox_access" in payload or "sandbox_reviewers" in payload:
+                    raise ApiError("沙盒权限和审核模型只能由用户设置", 403)
+                manager = self.require_manager(data, manager_id)
+                self.manager_target(data, manager, bot_id)
+                if "sandbox.exec" in payload.get("capabilities", []) and (
+                        "sandbox.exec" not in self.effective_capabilities(manager)
+                        or sandbox_access(manager) == "read" and sandbox_access(bot) == "edit"):
+                    raise ApiError("不能授予超出自身权限的沙盒访问", 403)
+                if (any(key in payload and payload[key] != bot.get(key) for key in ("model_id", "instructions"))
+                        and self.sandbox.has_private_data(db, bot_id)):
+                    raise ApiError("更换已有私有文件的 Bot 模型或指令需要用户操作", 403)
+            previous_model = bot.get("model_id")
+            previous_review = sandbox_review.assigned(bot)
+            previous_prompt = bot.get("instructions")
+            previous_access = sandbox_access(bot)
+            previous_grant = "sandbox.exec" in self.effective_capabilities(bot)
+            bot.update(self.bot_fields(data, payload, bot))
+            if (previous_model != bot.get("model_id") or previous_access != sandbox_access(bot)
+                    or previous_review != sandbox_review.assigned(bot) or previous_prompt != bot.get("instructions")
+                    or previous_grant != ("sandbox.exec" in self.effective_capabilities(bot))):
+                self.sandbox.policy_changed(db, bot)
+            if not research_allowed(bot) or previous_model != bot.get("model_id"):
+                self.research.cancel_active(data, bot_id)
             for conversation in data["conversations"]:
                 if conversation["bot_id"] == bot_id:
                     conversation["name"] = bot["name"]
@@ -568,6 +635,8 @@ class Workspace:
                 placeholders = ",".join("?" for _ in direct_ids)
                 result = db.execute(f"DELETE FROM messages WHERE conversation_id IN ({placeholders})", direct_ids)
                 deleted_messages = max(0, int(result.rowcount or 0))
+            self.research.cancel_active(data, bot_id)
+            self.sandbox.policy_changed(db, bot)
             old_tasks = [task for task in data.get("tasks", []) if task.get("bot_id") == bot_id]
             thread_ids = [task["id"] for task in old_tasks if task.get("action") == "thread"]
             data["tasks"] = [task for task in data.get("tasks", []) if task.get("bot_id") != bot_id]
@@ -737,10 +806,14 @@ class Workspace:
         if module not in MODULES:
             raise ApiError("未知的授权模块", 404)
         approved = boolean(payload.get("approved"), "授权结果")
-        with self.state(write=True) as (_, data):
+        with self.state(write=True) as (db, data):
             grants = self._module_grants(data)
             now_value = now()
             grants[module] = {"granted": approved, "grantedAt": now_value if approved else None}
+            if not approved and module in ("threads", "workflows"):
+                self.research.cancel_active(data)
+                for bot in data["bots"]:
+                    bot.pop("research_model_id", None)
             requests = data.setdefault("moduleApprovalRequests", [])
             for request in requests:
                 if request.get("module") == module and request.get("status") == "pending":
@@ -796,9 +869,12 @@ class Workspace:
             raise ApiError("找不到 Thread", 404)
         return task
 
-    def list_threads(self, payload=None):
+    def list_threads(self, payload=None, *, actor_id=None):
         with self.state() as (_, data):
             tasks = [task for task in data.get("tasks", []) if task.get("action") == "thread"]
+            if actor_id:
+                tasks = [task for task in tasks if task["bot_id"] == actor_id
+                         and not task.get("research") and not task.get("researchHistory")]
             tasks.sort(key=lambda item: item.get("updatedAt") or item.get("created_at") or "", reverse=True)
             return {"threads": [self.thread_summary(task) for task in tasks]}
 
@@ -811,35 +887,44 @@ class Workspace:
             task = self.find_thread(data, thread_id)
             return {"messages": task.get("threadMessages", [])[after:]}
 
-    def create_thread(self, payload):
+    @staticmethod
+    def _new_thread(data, bot, conversation, title, text, attachments=None):
+        bot_id = bot["id"] if bot else None
+        stamp = now()
+        task = {
+            "id": uuid4().hex, "conversation_id": conversation.get("id") if conversation else None,
+            "bot_id": bot_id, "requested_device_id": None, "device_id": "sandbox", "action": "thread",
+            "status": "working" if bot else "completed", "result": None if bot else "此 Thread 未绑定 Bot，无法执行模型。",
+            "message_id": None, "created_at": stamp, "updatedAt": stamp, "demo": False, "approved": True,
+            "approval_mode": bot.get("approval_mode", "ask") if bot else "ask",
+            "threadTitle": title,
+            "threadMessages": [{"id": uuid4().hex, "role": "user", "text": text, "createdAt": stamp, **({"attachments": attachments} if attachments else {})}],
+        }
+        data.setdefault("tasks", []).append(task)
+        return task
+
+    def create_thread(self, payload, *, from_tool=False):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "threads")
             raw_attachment_ids = payload.get("attachments")
             text = text_field(payload.get("text"), "Thread 任务", 20000, optional=True)
             if not text and not raw_attachment_ids:
                 raise ApiError("Thread 任务不能为空")
-            bot_id = payload.get("bot_id") or None
+            bot_id = text_field(payload.get("bot_id") or "", "Bot", 160, optional=True).removeprefix("direct:")
             bot = find(data["bots"], bot_id, "Bot") if bot_id else None
             conversation = next((item for item in data.get("conversations", []) if item.get("kind") == "direct" and item.get("bot_id") == bot_id), None)
             owner = f"direct:{bot_id}" if bot_id else ""
             attachments = self.attachment_metadata(data, raw_attachment_ids, owner)
-            stamp = now()
-            task = {
-                "id": uuid4().hex, "conversation_id": conversation.get("id") if conversation else None,
-                "bot_id": bot_id, "requested_device_id": None, "device_id": "sandbox", "action": "thread",
-                "status": "working" if bot else "completed", "result": None if bot else "此 Thread 未绑定 Bot，无法执行模型。",
-                "message_id": None, "created_at": stamp, "updatedAt": stamp, "demo": False, "approved": True,
-                "approval_mode": bot.get("approval_mode", "ask") if bot else "ask",
-                "threadTitle": text_field(payload.get("title"), "Thread 名称", 160) if payload.get("title") else (text.splitlines()[0][:160] or "Thread"),
-                "threadMessages": [{"id": uuid4().hex, "role": "user", "text": text, "createdAt": stamp, **({"attachments": attachments} if attachments else {})}],
-            }
-            data.setdefault("tasks", []).append(task)
+            title = text_field(payload.get("title"), "Thread 名称", 160) if payload.get("title") else (text.splitlines()[0][:160] if text else "Thread")
+            task = self._new_thread(data, bot, conversation, title, text, attachments)
+            if from_tool:
+                task["fromTool"] = True
             result = {"botId": bot_id, "taskId": task["id"], "thread": self.thread_summary(task)}
         if bot:
             self._start_thread_worker(task["id"])
         return result
 
-    def send_thread_message(self, thread_id, payload):
+    def send_thread_message(self, thread_id, payload, *, from_tool=False):
         with self.state(write=True) as (db, data):
             self.require_module_grant(data, "threads")
             task = self.find_thread(data, thread_id)
@@ -850,14 +935,21 @@ class Workspace:
                 existing = next((message for message in task.get("threadMessages", []) if message.get("clientNonce") == client_nonce), None)
                 if existing:
                     return {"thread": self.thread_summary(task), "entry": existing}
-            if task.get("status") == "working":
+            if task.get("status") in ("working", "pending_approval"):
                 raise ApiError("Thread 正在执行，请先停止或等待完成", 409)
+            if task.get("research"):
+                self.research.owner(data, task["bot_id"], task["research"]["modelId"])
+                task.setdefault("researchHistory", []).append(task.pop("research"))
+                # A follow-up inside the task is private to that Thread.
+                task["message_id"] = None
             text = text_field(payload.get("text"), "Thread 消息", 20000, optional=True)
             attachments = self.attachment_metadata(data, payload.get("attachments"), f"direct:{task.get('bot_id')}" if task.get("bot_id") else "", thread_id)
             if not text and not attachments:
                 raise ApiError("Thread 消息不能为空")
             stamp = now()
             message = {"id": uuid4().hex, "role": "user", "text": text, "createdAt": stamp, **({"attachments": attachments} if attachments else {})}
+            if from_tool:
+                message["fromTool"] = True
             if client_nonce:
                 message["clientNonce"] = client_nonce
             task.setdefault("threadMessages", []).append(message)
@@ -883,7 +975,9 @@ class Workspace:
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "threads")
             task = self.find_thread(data, thread_id)
-            if task.get("status") in ("working", "queued"):
+            if task.get("research"):
+                self.research.stop(data, task)
+            elif task.get("status") in ("working", "queued", "pending_approval"):
                 task["status"] = "stopped"
                 task["result"] = "Thread 已停止。"
                 task["endedAt"] = now()
@@ -893,7 +987,7 @@ class Workspace:
     def delete_thread(self, thread_id):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "threads")
-            self.find_thread(data, thread_id)
+            self.research.stop(data, self.find_thread(data, thread_id))
             data["tasks"] = [task for task in data.get("tasks", []) if task.get("id") != thread_id]
         return {}
 
@@ -901,6 +995,7 @@ class Workspace:
         Thread(target=self._run_thread, args=(thread_id,), name=f"thread-{thread_id[:8]}", daemon=True).start()
 
     def _run_thread(self, thread_id):
+        entry = None
         try:
             with self.state() as (_, data):
                 task = self.find_thread(data, thread_id)
@@ -909,17 +1004,21 @@ class Workspace:
                 bot = find(data["bots"], task.get("bot_id"), "Bot")
                 history = [{"role": "assistant" if message.get("role") == "assistant" else "user", "content": message.get("text", "")}
                            for message in task.get("threadMessages", []) if message.get("text")]
-                thread_copy = dict(task)
+                entry = task["threadMessages"][-1]
+                origin = None if task.get("fromTool") or entry.get("fromTool") else {"threadId": thread_id, "entryId": entry["id"]}
+            research = bool(origin and research_allowed(bot))
             content = self.models.respond_with_tools(
                 bot,
                 history,
-                self.tools_for_bot(bot),
-                lambda name, args: self.execute_agent_tool(bot["id"], {"tool": name, "arguments": args}),
-                instructions_extra="你正在执行一个长期 Thread。先判断是否需要规划或调用工具；需要独立执行时可调用 Threads，需要自动化流程时可调用工作流，需要命令时使用沙箱。直接给出完成结果。",
+                self.tools_for_bot(bot, research=research),
+                ToolExecutor(lambda name, args, frame: self._model_tool(
+                    bot, name, args, origin, Source("thread", thread_id, entry["id"], frame))),
+                instructions_extra="你正在执行一个长期 Thread。按已授权的工具完成当前任务。"
+                                   + (RESEARCH_INSTRUCTIONS if research else ""),
             )
             with self.state(write=True) as (_, data):
                 task = self.find_thread(data, thread_id)
-                if task.get("status") == "stopped":
+                if task.get("status") != "working" or task["threadMessages"][-1]["id"] != entry["id"]:
                     return
                 stamp = now()
                 task.setdefault("threadMessages", []).append({"id": uuid4().hex, "role": "assistant", "text": content, "createdAt": stamp})
@@ -927,10 +1026,13 @@ class Workspace:
                 task["result"] = content
                 task["endedAt"] = stamp
                 task["updatedAt"] = stamp
+        except (ResearchHandoff, SandboxHandoff):
+            return
         except Exception as error:
             with self.state(write=True) as (_, data):
-                task = self.find_thread(data, thread_id)
-                if task.get("status") == "stopped":
+                task = next((item for item in data["tasks"] if item["id"] == thread_id), None)
+                if not task or task.get("status") != "working" or (
+                        entry and task["threadMessages"][-1]["id"] != entry["id"]):
                     return
                 stamp = now()
                 message = f"Thread 执行失败：{error}"
@@ -940,39 +1042,75 @@ class Workspace:
                 task["endedAt"] = stamp
                 task["updatedAt"] = stamp
 
-    def execute_agent_tool(self, bot_id, payload):
+    def _model_tool(self, bot, name, arguments, origin=None, sandbox_origin=None):
+        if name in RESEARCH_TOOLS:
+            if not origin or not research_allowed(bot):
+                raise ApiError("当前上下文没有自主研究权限", 403)
+            result = self.research.call(bot["id"], name, arguments, origin, bot["model_id"])
+            if name == "research_start":
+                # The durable Thread now owns the reply. Stop this tool loop so
+                # an extra model response cannot race the actual review.
+                raise ResearchHandoff(result.get("receipt"))
+            return result
+        result = self.execute_agent_tool(bot["id"], {"tool": name, "arguments": arguments},
+                                         actor=bot, sandbox_origin=sandbox_origin)
+        if name == "sandbox_exec" and arguments.get("action") != "status" and result["result"].get("status") == "pending_approval":
+            raise SandboxHandoff(result["result"].get("notice"))
+        return result
+
+    def execute_agent_tool(self, bot_id, payload, *, actor=None, sandbox_origin=None):
         if not isinstance(payload, dict):
             raise ApiError("工具调用格式错误")
         tool = payload.get("tool")
-        args = payload.get("arguments") or {}
+        args = payload.get("arguments", {})
         if not isinstance(tool, str) or not isinstance(args, dict):
             raise ApiError("工具调用格式错误")
+        if tool == "sandbox_exec":
+            if set(payload) != {"tool", "arguments"}:
+                raise ApiError("沙盒不接受额外的调用参数")
+            return {"tool": tool, "result": self.sandbox.execute(bot_id, args, actor=actor, source=sandbox_origin)}
         with self.state() as (_, data):
             bot = find(data["bots"], bot_id, "Bot")
         capability = TOOL_CAPABILITIES.get(tool)
         if capability is None:
             raise ApiError("Bot 工具不存在", 404)
         self.require_capability(bot, capability)
+        if tool in RESEARCH_TOOLS:
+            return {"tool": tool, "result": self.research.call(bot_id, tool, args, None, bot["model_id"])}
         module = "threads" if tool.startswith("threads_") else "workflows" if tool.startswith("workflows_") else None
         if module:
             self.wait_for_module_grant(module, f"Bot「{bot['name']}」")
+            self.research.check_generic_tool(bot_id, tool, args)
+        if tool in ("workflows_create", "workflows_update") and "graph" in args:
+            graph = args["graph"]
+            if not isinstance(graph, dict) or not isinstance(graph.get("nodes", []), list):
+                raise ApiError("工作流画布格式错误")
+            for node in graph.get("nodes", []):
+                if not isinstance(node, dict) or not isinstance(node.get("fields", {}), dict):
+                    raise ApiError("工作流节点格式错误")
+                if node.get("kind") == "agent":
+                    target = text_field(node.get("fields", {}).get("botId"), "执行 Bot", 150)
+                    if target.removeprefix("direct:") != bot_id:
+                        raise ApiError("不能替其他 Bot 设置执行指令", 403)
         dispatch = {
-            "threads_list": lambda: self.list_threads(args),
+            "threads_list": lambda: self.list_threads(args, actor_id=bot_id),
             "threads_get": lambda: self.get_thread(text_field(args.get("thread_id"), "Thread", 150), args),
-            "threads_create": lambda: self.create_thread({**args, "bot_id": bot_id}),
-            "threads_message": lambda: self.send_thread_message(text_field(args.get("thread_id"), "Thread", 150), args),
+            "threads_create": lambda: self.create_thread({**args, "bot_id": bot_id}, from_tool=True),
+            "threads_message": lambda: self.send_thread_message(text_field(args.get("thread_id"), "Thread", 150), args, from_tool=True),
             "threads_stop": lambda: self.stop_thread(text_field(args.get("thread_id"), "Thread", 150), args),
-            "workflows_list": lambda: self.list_workflows(),
-            "workflows_get": lambda: self.get_workflow(text_field(args.get("workflow_id"), "工作流", 150)),
-            "workflows_create": lambda: self.create_workflow(args),
-            "workflows_update": lambda: self.update_workflow(text_field(args.get("workflow_id"), "工作流", 150), {**args, **({"baseRevision": args["base_revision"]} if "base_revision" in args else {})}),
-            "workflows_delete": lambda: self.delete_workflow(text_field(args.get("workflow_id"), "工作流", 150)),
-            "workflows_run": lambda: self.start_workflow_run(text_field(args.get("workflow_id"), "工作流", 150), args),
-            "workflows_runs": lambda: self.list_workflow_runs(text_field(args.get("workflow_id"), "工作流", 150), args),
-            "workflows_stop": lambda: self.stop_workflow_run(text_field(args.get("run_id"), "运行", 150), args),
-            "workflows_decide_step": lambda: self.decide_workflow_step(text_field(args.get("step_id"), "步骤", 150), args),
-            "workflows_retry_step": lambda: self.retry_workflow_step(text_field(args.get("step_id"), "步骤", 150), args),
-            "sandbox_exec": lambda: self.run_sandbox(args),
+            "workflows_list": lambda: self.list_workflows(actor_id=bot_id),
+            "workflows_get": lambda: self.get_workflow(text_field(args.get("workflow_id"), "工作流", 150), actor_id=bot_id),
+            "workflows_create": lambda: self.create_workflow(args, actor_id=bot_id),
+            "workflows_update": lambda: self.update_workflow(
+                text_field(args.get("workflow_id"), "工作流", 150),
+                {**args, **({"baseRevision": args["base_revision"]} if "base_revision" in args else {})},
+                actor_id=bot_id),
+            "workflows_delete": lambda: self.delete_workflow(text_field(args.get("workflow_id"), "工作流", 150), actor_id=bot_id),
+            "workflows_run": lambda: self.start_workflow_run(text_field(args.get("workflow_id"), "工作流", 150), args, actor_id=bot_id),
+            "workflows_runs": lambda: self.list_workflow_runs(text_field(args.get("workflow_id"), "工作流", 150), args, actor_id=bot_id),
+            "workflows_stop": lambda: self.stop_workflow_run(text_field(args.get("run_id"), "运行", 150), args, actor_id=bot_id),
+            "workflows_decide_step": lambda: self.decide_workflow_step(text_field(args.get("step_id"), "步骤", 150), args, actor_id=bot_id),
+            "workflows_retry_step": lambda: self.retry_workflow_step(text_field(args.get("step_id"), "步骤", 150), args, actor_id=bot_id),
             "models_list": lambda: {"models": self.models.public()},
             "bots_list": lambda: self.manager_list_bots(bot_id, args),
             "bots_get": lambda: self.manager_get_bot(bot_id, text_field(args.get("bot_id"), "Bot", 150)),
@@ -988,44 +1126,71 @@ class Workspace:
             raise ApiError("Bot 工具不存在", 404)
         return {"tool": tool, "result": action()}
 
-    def run_sandbox(self, payload):
-        if self.sandbox_executor is None:
-            raise ApiError("服务端沙盒尚未启用", 503)
-        try:
-            return self.sandbox_executor.execute(payload)
-        except Exception as error:
-            status = getattr(error, "status", 400)
-            raise ApiError(str(error), status) from error
+    def sandbox_overview(self):
+        return self.sandbox.overview()
 
-    def list_workflows(self):
+    def sandbox_preview(self, request_id):
+        return self.sandbox.preview(request_id)
+
+    def sandbox_files(self, bot_id, payload):
+        # The built-in file list/editor is the operator's UI. Opening it never starts paid model calls.
+        return self.sandbox.execute(bot_id, payload, operator=True)
+
+    def sandbox_decide(self, request_id, payload):
+        return self.sandbox_flow.decide(request_id, payload)
+
+    @staticmethod
+    def _flow_access(workflow, actor_id, *, write=False):
+        if actor_id is None:
+            return True
+        if workflow.get("researchOwner"):
+            return False
+        owner = workflow.get("creatorBotId")
+        return owner == actor_id if owner or write else True
+
+    @classmethod
+    def _accessible_flow(cls, data, workflow_id, actor_id, *, write=False):
+        workflow = find(data.get("workflows", []), workflow_id, "工作流")
+        if not cls._flow_access(workflow, actor_id, write=write):
+            raise ApiError("只能维护自己创建的普通工作流" if write else "当前 Bot 无权使用此工作流", 403)
+        return workflow
+
+    def list_workflows(self, *, actor_id=None):
         with self.state() as (_, data):
             workflows = sorted(data.get("workflows", []), key=lambda item: item.get("updatedAt", 0), reverse=True)
-            return {"workflows": workflows}
+            return {"workflows": [item for item in workflows if self._flow_access(item, actor_id)]}
 
-    def get_workflow(self, workflow_id):
+    def get_workflow(self, workflow_id, *, actor_id=None):
         with self.state() as (_, data):
-            return {"workflow": find(data.get("workflows", []), workflow_id, "工作流")}
+            return {"workflow": self._accessible_flow(data, workflow_id, actor_id)}
 
-    def create_workflow(self, payload):
+    def create_workflow(self, payload, *, actor_id=None):
         title = text_field(payload.get("title") or "Workflow", "工作流名称", 160)
         graph = payload.get("graph", {"nodes": [], "edges": [], "strokes": []})
         if not isinstance(graph, dict):
             raise ApiError("工作流画布格式错误")
+        with self.state(write=True) as (_, data):
+            self.require_module_grant(data, "workflows")
+            workflow = self._new_workflow(data, title, graph)
+            if actor_id:
+                workflow["creatorBotId"] = actor_id
+            return {"workflow": workflow}
+
+    @staticmethod
+    def _new_workflow(data, title, graph):
         stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
         workflow = {
             "id": uuid4().hex, "title": title, "revision": 1, "enabled": True,
             "updatedAt": stamp, "createdAt": stamp, "graph": graph,
             "source": "graph", "running": None, "lastRun": None,
         }
-        with self.state(write=True) as (_, data):
-            self.require_module_grant(data, "workflows")
-            data.setdefault("workflows", []).append(workflow)
-        return {"workflow": workflow}
+        data.setdefault("workflows", []).append(workflow)
+        return workflow
 
-    def update_workflow(self, workflow_id, payload):
+    def update_workflow(self, workflow_id, payload, *, actor_id=None):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            workflow = find(data.get("workflows", []), workflow_id, "工作流")
+            workflow = self._accessible_flow(data, workflow_id, actor_id, write=True)
             base = payload.get("baseRevision")
             if base is not None and (not isinstance(base, int) or base != workflow.get("revision", 1)):
                 return {"ok": False, "conflict": True, "workflow": workflow}
@@ -1039,6 +1204,9 @@ class Workspace:
                     raise ApiError("工作流画布格式错误")
                 workflow["graph"] = graph
                 workflow["revision"] = int(workflow.get("revision", 1)) + 1
+                workflow.pop("verifiedRevision", None)
+                workflow.pop("verifiedBranches", None)
+                workflow.get("runChange", {}).pop("review", None)
             workflow["updatedAt"] = int(datetime.now(timezone.utc).timestamp() * 1000)
             if "graph" in payload:
                 return {"ok": True, "revision": workflow["revision"], "workflow": workflow}
@@ -1060,227 +1228,285 @@ class Workspace:
             "output": "输出结果",
         }.get(kind, kind)
 
-    def workflow_run_steps(self, workflow_id, run_id, graph, request_id, start_index=0, input_text=""):
-        runnable = {"trigger", "prompt", "agent", "condition", "approval", "output"}
-        nodes = [node for node in graph.get("nodes", []) if isinstance(node, dict) and node.get("kind") in runnable]
-        nodes.sort(key=lambda node: ((node.get("at") or {}).get("y", 0), (node.get("at") or {}).get("x", 0)))
-        steps = []
-        value = input_text
-        pause_reason = None
-        now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-        for index, node in enumerate(nodes[start_index:], start=start_index):
-            kind = node.get("kind", "prompt")
-            fields = node.get("fields", {}) if isinstance(node.get("fields"), dict) else {}
-            title = self.workflow_step_node_title(node)
-            error = None
-            step_input = value
-            if kind == "trigger":
-                value = f"手动触发 · {title}"
-            elif kind == "prompt":
-                value = str(fields.get("text") or title)
-            elif kind == "agent":
-                try:
-                    bot_id = text_field(fields.get("botId"), "Agent Bot", 150)
-                    with self.state() as (_, data):
-                        bot = find(data["bots"], bot_id, "Bot")
-                    task = str(fields.get("task") or value or title)[:20000]
-                    value = self.models.respond_with_tools(
-                        bot,
-                        [{"role": "user", "content": task}],
-                        self.tools_for_bot(bot),
-                        lambda name, args: self.execute_agent_tool(bot["id"], {"tool": name, "arguments": args}),
-                        instructions_extra="你正在执行工作流中的一个 Agent 节点。按节点任务完成工作；可以使用已授权的 Threads、工作流和沙盒工具。",
-                    )
-                except Exception as failure:
-                    error = str(failure)
-                    value = f"Agent 执行失败：{error}"
-            elif kind == "condition":
-                needle = str(fields.get("value") or "")
-                op = fields.get("op") or "contains"
-                passed = (needle in str(value)) if op == "contains" else (str(value) == needle if op == "equals" else needle not in str(value))
-                value = f"条件 `{title}` {'已通过' if passed else '未通过'}。"
-                if not passed:
-                    error = "条件未通过"
-            elif kind == "approval":
-                value = f"等待批准 · {title}"
-            elif kind == "output":
-                value = f"输出：{value or title}"
-            status = "approval" if kind == "approval" else "failed" if error else "done"
-            step = {
-                "id": uuid4().hex, "nodeId": node.get("id", f"node-{index}"), "attempt": 1,
-                "requestId": request_id, "kind": kind, "status": status, "input": step_input,
-                "output": value, "passes": 0, "truncated": False, "error": error,
-                "startedAt": now_ms, "endedAt": None if status == "approval" else now_ms, "title": title,
-            }
-            steps.append(step)
-            if status == "approval":
-                pause_reason = "approval"
-                break
-            if status == "failed":
-                pause_reason = "failed"
-                break
-        return steps, value, pause_reason
+    @staticmethod
+    def _workflow_plan(graph, start):
+        try:
+            return WorkflowPlan(graph, start)
+        except ValueError as error:
+            raise ApiError(str(error)) from error
 
-    def start_workflow_run(self, workflow_id, payload):
+    def _set_run_status(self, data, run, status, error=None):
+        stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        run.update(status=status, error=error, endedAt=None if status in ("running", "approval") else stamp)
+        workflow = find(data["workflows"], run["workflowId"], "工作流")
+        runs = [item for item in data["workflowRuns"] if item["workflowId"] == workflow["id"]]
+        last = max(runs, key=lambda item: item["number"])
+        workflow["lastRun"] = {key: last[key] for key in ("number", "status", "endedAt")}
+        workflow["runChange"] = {"runId": run["id"], "stepId": run["steps"][-1]["id"], "status": status}
+        workflow["running"] = next((item["status"] for item in reversed(runs)
+                                    if item["status"] in ("running", "approval")), None)
+        workflow["updatedAt"] = stamp
+        if run.get("researchTaskId"):
+            self.research.transition(data, run)
+
+    def _append_workflow_step(self, run, node, value, attempt=1):
+        stamp = int(datetime.now(timezone.utc).timestamp() * 1000)
+        skipped = value is None
+        status = "skipped" if skipped else "approval" if node["kind"] == "approval" else "running"
+        step = {
+            "id": uuid4().hex, "nodeId": node["id"], "attempt": attempt,
+            "requestId": run["requestId"], "kind": node["kind"], "status": status,
+            "input": value or "", "output": "", "passes": 0, "truncated": False, "error": None,
+            "startedAt": None if skipped else stamp, "endedAt": stamp if skipped else None,
+            "title": self.workflow_step_node_title(node),
+        }
+        if not skipped and node["kind"] == "prompt" and run.get("researchTaskId"):
+            step["researchInput"] = run["researchInput"]
+        run["steps"].append(step)
+        return step
+
+    def _advance_workflow(self, data, run, plan):
+        """Reserve the next step in the same transaction that settled its predecessor."""
+        latest = {step["nodeId"]: step for step in run["steps"]}
+        for key, value in plan.pending(latest, run.get("researchInput")):
+            step = self._append_workflow_step(run, plan.nodes[key], value)
+            latest[key] = step
+            if step["status"] == "skipped":
+                continue
+            self._set_run_status(data, run, step["status"])
+            return step if step["status"] == "running" else None
+        self._set_run_status(data, run, "done")
+        return None
+
+    @staticmethod
+    def _reserved_run(data, run_id, step_id):
+        run = next((item for item in data["workflowRuns"] if item["id"] == run_id), None)
+        if run and run["status"] == "running" and run["steps"][-1]["id"] == step_id:
+            return run
+        return None
+
+    def _execute_workflow_node(self, run_id, node, step):
+        kind, fields, value = node["kind"], node.get("fields", {}), step["input"]
+        if kind == "trigger":
+            return {"output": f"手动触发 · {step['title']}"}
+        if kind == "prompt":
+            prompt = str(fields.get("text") or "")
+            return {"output": prompt.replace("{{input}}", step["researchInput"]) if "researchInput" in step else prompt}
+        if kind == "condition":
+            return {"output": value, "branch": condition_branch(fields, value)}
+        if kind == "output":
+            return {"output": f"输出：{value}"}
+        if kind != "agent":
+            raise ApiError("节点不可执行")
+        bot_id = text_field(fields.get("botId"), "Agent Bot", 150).removeprefix("direct:")
+        with self.state() as (_, data):
+            run = self._reserved_run(data, run_id, step["id"])
+            if not run:
+                raise ModelInterrupted("工作流已停止")
+            if run.get("toolActor") and run["toolActor"] != bot_id:
+                raise ApiError("Bot 发起的工作流不能借用其他 Bot 的身份执行", 403)
+            bot = find(data["bots"], bot_id, "Bot")
+            research = self.research.context(data, run) if run.get("researchTaskId") else None
+
+        def stopped():
+            with self.state() as (_, current):
+                return not self._reserved_run(current, run_id, step["id"])
+
+        if research:
+            return self.research.execute_node(bot, research, fields, value, stopped)
+        task = str(fields.get("task") or value or step["title"])[:20000]
+        result = self.models.respond_with_tools(
+            bot,
+            [{"role": "user", "content": task}],
+            self.tools_for_bot(bot, research=False),
+            ToolExecutor(lambda name, args, frame: self._model_tool(
+                bot, name, args, sandbox_origin=Source("workflow", run_id, step["id"], frame))),
+            instructions_extra="你正在执行工作流中的一个 Agent 节点。按节点任务完成工作；可以使用已授权的 Threads、工作流和沙盒工具。",
+            should_stop=stopped,
+        )
+        return {"output": result}
+
+    def start_workflow_run(self, workflow_id, payload, *, actor_id=None):
+        def field(name, alias):
+            keys = [key for key in (name, alias) if key in payload]
+            values = {text_field(payload[key], name, 200) for key in keys}
+            if len(values) > 1:
+                raise ApiError(f"{name} 参数冲突")
+            return next(iter(values), None)
+
+        request_id = field("requestId", "request_id") or uuid4().hex
+        start = field("fromNodeId", "from_node_id")
+        # BEGIN IMMEDIATE serializes the lookup and reservation across API and Bot callers.
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            workflow = find(data.get("workflows", []), workflow_id, "工作流")
-            graph = workflow.get("graph", {})
-            nodes = [node for node in graph.get("nodes", []) if isinstance(node, dict) and node.get("kind") in {"trigger", "prompt", "agent", "condition", "approval", "output"}]
-            if not nodes:
-                raise ApiError("工作流还没有可运行节点")
-            runs = data.setdefault("workflowRuns", [])
-            same = [run for run in runs if run.get("workflowId") == workflow_id]
-            number = max((run.get("number", 0) for run in same), default=0) + 1
-            run_id = uuid4().hex
-            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-            run = {
-                "id": run_id, "workflowId": workflow_id, "number": number, "source": "manual",
-                "status": "running", "startedAt": now_ms, "endedAt": None, "error": None,
-                "graph": graph, "steps": [], "requestId": payload.get("requestId") or uuid4().hex,
-            }
-            runs.append(run)
-            workflow["running"] = "running"
-            workflow["lastRun"] = {"number": number, "status": "running", "endedAt": None}
-            workflow["updatedAt"] = now_ms
-        self._start_workflow_execution(run_id)
+            workflow = self._accessible_flow(data, workflow_id, actor_id)
+            if workflow.get("researchOwner"):
+                raise ApiError("请从已授权的 Bot 提交研究目标和输入后运行此路径", 409)
+            for existing in data.get("workflowRuns", []):
+                if existing["workflowId"] == workflow_id and existing["requestId"] == request_id:
+                    if existing.get("fromNodeId") != start or existing.get("researchTaskId"):
+                        raise ApiError("同一请求编号不能更换工作流起点", 409)
+                    if actor_id and existing.get("toolActor") != actor_id:
+                        # Idempotence must not disclose another actor's step output or tool input.
+                        return {"run": {key: existing[key] for key in ("id", "workflowId", "status")}}
+                    return {"run": existing}
+            plan = self._workflow_plan(workflow["graph"], start)
+            run, step = self._reserve_workflow(data, workflow, plan, request_id, start)
+            if actor_id:
+                run["toolActor"] = actor_id
+        if step:
+            self._start_workflow_execution(run["id"], step, plan)
         return {"run": run}
 
-    def _start_workflow_execution(self, run_id, start_index=0, input_text=""):
-        Thread(target=self._run_workflow_execution, args=(run_id, start_index, input_text), name=f"workflow-{run_id[:8]}", daemon=True).start()
+    def _reserve_workflow(self, data, workflow, plan, request_id, start=None, task=None):
+        runs = data.setdefault("workflowRuns", [])
+        same = [run for run in runs if run["workflowId"] == workflow["id"]]
+        run = {
+            "id": uuid4().hex, "workflowId": workflow["id"], "revision": workflow["revision"],
+            "number": max((item["number"] for item in same), default=0) + 1,
+            "source": "research" if task else "manual", "startedAt": int(datetime.now(timezone.utc).timestamp() * 1000),
+            "graph": workflow["graph"], "steps": [], "requestId": request_id, "fromNodeId": start,
+        }
+        if task:
+            task["research"]["runId"] = run["id"]
+            run.update(researchTaskId=task["id"], researchInput=task["research"]["input"])
+        runs.append(run)
+        return run, self._advance_workflow(data, run, plan)
 
-    def _run_workflow_execution(self, run_id, start_index=0, input_text=""):
-        try:
-            with self.state() as (_, data):
-                run = find(data.get("workflowRuns", []), run_id, "工作流运行")
-                graph = run.get("graph", {})
-                request_id = run.get("requestId", uuid4().hex)
-            steps, _, pause_reason = self.workflow_run_steps(run.get("workflowId"), run_id, graph, request_id, start_index, input_text)
-            status = "approval" if pause_reason == "approval" else "failed" if pause_reason == "failed" else "done"
-            error = next((step.get("error") for step in steps if step.get("error")), None)
-        except Exception as failure:
-            steps, status, error = [], "failed", str(failure)
-        with self.state(write=True) as (_, data):
-            run = find(data.get("workflowRuns", []), run_id, "工作流运行")
-            if run.get("status") == "stopped":
+    def _start_workflow_execution(self, run_id, step, plan):
+        Thread(target=self._run_workflow_execution, args=(run_id, step, plan),
+               name=f"workflow-{run_id[:8]}", daemon=True).start()
+
+    def _run_workflow_execution(self, run_id, step, plan):
+        while step:
+            # No database write lock during a model/tool call. A stop or delete
+            # invalidates the reservation, so late results cannot start successors.
+            try:
+                result = self._execute_workflow_node(run_id, plan.nodes[step["nodeId"]], step)
+                error = None
+            except SandboxHandoff:
                 return
-            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-            run["steps"] = [*run.get("steps", []), *steps]
-            run["status"] = status
-            run["error"] = error
-            run["endedAt"] = None if status in ("running", "approval") else now_ms
-            workflow = find(data.get("workflows", []), run.get("workflowId"), "工作流")
-            workflow["running"] = run["status"] if status in ("running", "approval") else None
-            workflow["lastRun"] = {"number": run.get("number", 0), "status": status, "endedAt": run["endedAt"]}
-            workflow["updatedAt"] = now_ms
+            except Exception as failure:
+                result = {}
+                error = str(failure) or type(failure).__name__
+            with self.state(write=True) as (_, data):
+                run = self._reserved_run(data, run_id, step["id"])
+                if not run:
+                    return
+                current = run["steps"][-1]
+                current.update(result, endedAt=int(datetime.now(timezone.utc).timestamp() * 1000),
+                               status="failed" if error else "done", error=error)
+                if error:
+                    self._set_run_status(data, run, "failed", error)
+                    return
+                step = self._advance_workflow(data, run, plan)
+        if run.get("researchTaskId") and run["status"] == "done":
+            self.research.review(run_id)
 
-    def list_workflow_runs(self, workflow_id, payload):
+    def list_workflow_runs(self, workflow_id, payload, *, actor_id=None):
         with self.state() as (_, data):
-            find(data.get("workflows", []), workflow_id, "工作流")
-            runs = [run for run in data.get("workflowRuns", []) if run.get("workflowId") == workflow_id]
+            self._accessible_flow(data, workflow_id, actor_id)
+            runs = [run for run in data.get("workflowRuns", []) if run.get("workflowId") == workflow_id
+                    and (not actor_id or run.get("toolActor") == actor_id)]
             runs.sort(key=lambda run: run.get("startedAt", 0), reverse=True)
             limit = payload.get("limit", 20) if isinstance(payload, dict) else 20
             limit = min(100, max(1, int(limit))) if isinstance(limit, int) else 20
             page = runs[:limit]
-            return {"runs": [{key: value for key, value in run.items() if key not in ("graph", "steps")} for run in page], "hasMore": len(runs) > len(page)}
+            return {"runs": [{key: value for key, value in run.items() if key not in ("graph", "steps", "researchInput")} for run in page], "hasMore": len(runs) > len(page)}
 
     def get_workflow_run(self, run_id, payload):
         with self.state() as (_, data):
             run = find(data.get("workflowRuns", []), run_id, "工作流运行")
             return {"run": run}
 
-    def stop_workflow_run(self, run_id, payload):
+    @staticmethod
+    def _workflow_step(data, step_id):
+        for run in data.get("workflowRuns", []):
+            for step in run["steps"]:
+                if step["id"] == step_id:
+                    return run, step
+        raise ApiError("找不到工作流步骤", 404)
+
+    def _stop_workflow(self, data, run):
+        if run["status"] not in ("running", "approval", "stopping"):
+            return
+        self._set_run_status(data, run, "stopped")
+        run["steps"][-1].update(status="stopped", endedAt=run["endedAt"])
+
+    def stop_workflow_run(self, run_id, payload, *, actor_id=None):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
             run = find(data.get("workflowRuns", []), run_id, "工作流运行")
-            if run.get("status") in ("running", "approval", "stopping"):
-                run["status"] = "stopped"
-                run["endedAt"] = int(datetime.now(timezone.utc).timestamp() * 1000)
-            workflow = next((item for item in data.get("workflows", []) if item.get("id") == run.get("workflowId")), None)
-            if workflow:
-                workflow["running"] = None
-                workflow["lastRun"] = {"number": run.get("number", 0), "status": run.get("status"), "endedAt": run.get("endedAt")}
-            return {}
+            if actor_id and run.get("toolActor") != actor_id:
+                raise ApiError("不能代其他发起者停止工作流", 403)
+            if run.get("researchTaskId") and run["status"] == "done":
+                # Native steps are done, but an uncommitted review can still be stopped.
+                task = next((t for t in data["tasks"] if t["id"] == run["researchTaskId"]), None)
+                if task and task.get("research", {}).get("runId") == run_id:
+                    self.research.stop(data, task)
+            else:
+                self._stop_workflow(data, run)
+        return {}
 
-    def decide_workflow_step(self, step_id, payload):
-        next_run = None
+    def decide_workflow_step(self, step_id, payload, *, actor_id=None):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            run = next((run for run in data.get("workflowRuns", []) if any(step.get("id") == step_id for step in run.get("steps", []))), None)
-            if not run:
-                raise ApiError("找不到工作流步骤", 404)
-            step = find(run.get("steps", []), step_id, "工作流步骤")
-            if step.get("status") != "approval":
+            run, step = self._workflow_step(data, step_id)
+            if actor_id and run.get("toolActor") != actor_id:
+                raise ApiError("不能代其他发起者审批工作流", 403)
+            if run["status"] != "approval" or step["status"] != "approval" or run["steps"][-1] is not step:
                 raise ApiError("该步骤当前无需审批", 409)
+            if step.get("sandboxRequest"):
+                raise ApiError("请在设置 → 沙盒中查看文件变更并审批", 409)
             approved = boolean(payload.get("approved"), "审批结果")
-            now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-            step["status"] = "done" if approved else "failed"
-            step["endedAt"] = now_ms
-            step["output"] = "已批准" if approved else "已拒绝"
-            workflow = find(data.get("workflows", []), run.get("workflowId"), "工作流")
-            if approved:
-                graph = run.get("graph", {})
-                nodes = sorted(
-                    [node for node in graph.get("nodes", []) if isinstance(node, dict) and node.get("kind") in {"trigger", "prompt", "agent", "condition", "approval", "output"}],
-                    key=lambda node: ((node.get("at") or {}).get("y", 0), (node.get("at") or {}).get("x", 0)),
-                )
-                node_index = next((i for i, node in enumerate(nodes) if node.get("id") == step.get("nodeId")), -1)
-                run["status"] = "running"
-                run["error"] = None
-                run["endedAt"] = None
-                next_run = (run["id"], node_index + 1, step.get("input", ""))
-            else:
-                run["status"] = "failed"
-                run["error"] = "审批被拒绝"
-                run["endedAt"] = now_ms
-            workflow["running"] = "running" if approved else None
-            workflow["lastRun"] = {"number": run.get("number", 0), "status": run["status"], "endedAt": run["endedAt"]}
-            workflow["updatedAt"] = now_ms
-        if next_run:
-            self._start_workflow_execution(*next_run)
+            if approved and run.get("researchTaskId"):
+                self.research.context(data, run)
+            step["endedAt"] = int(datetime.now(timezone.utc).timestamp() * 1000)
+            if not approved:
+                step.update(status="failed", error="审批被拒绝", output="已拒绝")
+                self._set_run_status(data, run, "failed", step["error"])
+                return {}
+            step.update(status="done", output=step["input"])
+            plan = self._workflow_plan(run["graph"], run.get("fromNodeId"))
+            pending = self._advance_workflow(data, run, plan)
+        if pending:
+            self._start_workflow_execution(run["id"], pending, plan)
+        elif run.get("researchTaskId") and run["status"] == "done":
+            self.research.start_review(run["id"])
         return {}
 
     def get_workflow_step(self, step_id, payload):
         with self.state() as (_, data):
-            for run in data.get("workflowRuns", []):
-                step = next((item for item in run.get("steps", []) if item.get("id") == step_id), None)
-                if step:
-                    return {"step": step}
-            raise ApiError("找不到工作流步骤", 404)
+            _, step = self._workflow_step(data, step_id)
+            return {"step": step}
 
-    def retry_workflow_step(self, step_id, payload):
+    def retry_workflow_step(self, step_id, payload, *, actor_id=None):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            for run in data.get("workflowRuns", []):
-                step = next((item for item in run.get("steps", []) if item.get("id") == step_id), None)
-                if step:
-                    step["attempt"] = int(step.get("attempt", 1)) + 1
-                    step["status"] = "done"
-                    step["error"] = None
-                    step["endedAt"] = int(datetime.now(timezone.utc).timestamp() * 1000)
-                    if run.get("status") == "failed":
-                        run["status"] = "done"
-                        run["error"] = None
-                        run["endedAt"] = step["endedAt"]
-                    return {"step": step}
-            raise ApiError("找不到工作流步骤", 404)
+            run, step = self._workflow_step(data, step_id)
+            if actor_id and run.get("toolActor") != actor_id:
+                raise ApiError("不能代其他发起者重试工作流", 403)
+            if actor_id and step.get("fileReview"):
+                raise ApiError("涉及人工文件审批的步骤只能由用户重新发起", 403)
+            if (run["status"] != "failed" or run["steps"][-1] is not step
+                    or step["status"] != "failed" or step["kind"] == "approval"):
+                raise ApiError("只能重试本次运行中最近失败的执行步骤", 409)
+            if run.get("researchTaskId"):
+                self.research.context(data, run)
+            plan = self._workflow_plan(run["graph"], run.get("fromNodeId"))
+            pending = self._append_workflow_step(run, plan.nodes[step["nodeId"]], step["input"], step["attempt"] + 1)
+            self._set_run_status(data, run, "running")
+        self._start_workflow_execution(run["id"], pending, plan)
+        return {"step": pending}
 
     def stop_workflow_step(self, step_id, payload):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            for run in data.get("workflowRuns", []):
-                step = next((item for item in run.get("steps", []) if item.get("id") == step_id), None)
-                if step:
-                    now_ms = int(datetime.now(timezone.utc).timestamp() * 1000)
-                    step["status"] = "stopped"
-                    step["endedAt"] = now_ms
-                    run["status"] = "stopped"
-                    run["endedAt"] = now_ms
-                    workflow = find(data.get("workflows", []), run.get("workflowId"), "工作流")
-                    workflow["running"] = None
-                    workflow["lastRun"] = {"number": run.get("number", 0), "status": "stopped", "endedAt": now_ms}
-                    return {}
-            raise ApiError("找不到工作流步骤", 404)
+            run, step = self._workflow_step(data, step_id)
+            if run["steps"][-1] is not step or step["status"] not in ("running", "approval"):
+                raise ApiError("该步骤已结束", 409)
+            self._stop_workflow(data, run)
+        return {}
 
     def workflow_versions(self, workflow_id, payload):
         with self.state() as (_, data):
@@ -1290,10 +1516,16 @@ class Workspace:
     def workflow_version(self, workflow_id, payload):
         return {"graph": {"nodes": [], "edges": [], "strokes": []}}
 
-    def delete_workflow(self, workflow_id):
+    def delete_workflow(self, workflow_id, *, actor_id=None):
         with self.state(write=True) as (_, data):
             self.require_module_grant(data, "workflows")
-            find(data.get("workflows", []), workflow_id, "工作流")
+            self._accessible_flow(data, workflow_id, actor_id, write=True)
+            if actor_id and any(run["workflowId"] == workflow_id and run.get("toolActor") != actor_id
+                                for run in data.get("workflowRuns", [])):
+                raise ApiError("不能删除包含其他发起者运行记录的工作流", 403)
+            if any(task.get("research", {}).get("workflowId") == workflow_id
+                   and task["status"] in ("working", "pending_approval") for task in data.get("tasks", [])):
+                raise ApiError("请先停止正在使用此路径的研究任务", 409)
             data["workflows"] = [workflow for workflow in data.get("workflows", []) if workflow["id"] != workflow_id]
             data["workflowRuns"] = [run for run in data.get("workflowRuns", []) if run.get("workflowId") != workflow_id]
         return {}
@@ -1302,6 +1534,9 @@ class Workspace:
         with self.state(write=True) as (db, data):
             find(data["groups"], group_id, "群聊")
             data["groups"] = [group for group in data["groups"] if group["id"] != group_id]
+            for task in data.get("tasks", []):
+                if task.get("conversation_id") == group_id:
+                    self.research.stop(data, task)
             conversations = [conversation for conversation in data["conversations"] if conversation.get("group_id") == group_id or conversation["id"] == group_id]
             ids = {conversation["id"] for conversation in conversations}
             data["conversations"] = [conversation for conversation in data["conversations"] if conversation["id"] not in ids]
@@ -1310,9 +1545,15 @@ class Workspace:
                 db.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
             return {}
 
-    def delete_bot(self, bot_id):
+    def delete_bot(self, bot_id, *, manager_id=None):
         with self.state(write=True) as (db, data):
             find(data["bots"], bot_id, "Bot")
+            if manager_id:
+                self.manager_target(data, self.require_manager(data, manager_id), bot_id)
+                if self.sandbox.has_private_data(db, bot_id):
+                    raise ApiError("删除含私有文件或待审批操作的 Bot 需要用户操作", 403)
+            self.sandbox.remove(db, bot_id)
+            self.research.cancel_active(data, bot_id)
             conversations = [conversation for conversation in data["conversations"] if conversation.get("bot_id") == bot_id]
             ids = {conversation["id"] for conversation in conversations}
             data["bots"] = [bot for bot in data["bots"] if bot["id"] != bot_id]
@@ -1344,6 +1585,9 @@ class Workspace:
                     bot = find(data["bots"], removed, "Bot")
                     if bot["kind"] == "temporary":
                         raise ApiError("临时 Bot 不能移出创建它的群，请先转为永久 Bot")
+                    for task in data["tasks"]:
+                        if task.get("conversation_id") == group_id and task.get("bot_id") == removed:
+                            self.research.stop(data, task)
                 group["member_ids"] = unique
             return group
 
@@ -1397,21 +1641,27 @@ class Workspace:
         member_id = payload.get("bot_id")
         if member_id is not None and not isinstance(member_id, str):
             raise ApiError("Bot 标识无效")
-        with self.state() as (_, data):
+        with self.state(write=True) as (db, data):
             conversation = find(data["conversations"], conversation_id, "会话")
-            members = self.member_ids(data, conversation)
-        if member_id and member_id not in members:
-            raise ApiError("Bot 不在当前会话中")
-        with self.activity_lock:
+            if member_id and member_id not in self.member_ids(data, conversation):
+                raise ApiError("Bot 不在当前会话中")
             stopped = []
-            for bot_id, activity in list(self.bot_activity.items()):
-                if activity.get("conversationId") != conversation_id:
+            with self.activity_lock:
+                for bot_id, activity in list(self.bot_activity.items()):
+                    if activity.get("conversationId") != conversation_id or (member_id and bot_id != member_id):
+                        continue
+                    self.cancelled_activity_members.add((activity["id"], bot_id))
+                    self.bot_activity.pop(bot_id, None)
+                    stopped.append(bot_id)
+            for turn in self.sandbox_flow.turns(db):
+                if turn.kind != "chat" or turn.target != conversation_id or (member_id and turn.bot != member_id):
                     continue
-                if member_id and bot_id != member_id:
-                    continue
-                self.cancelled_activity_members.add((activity["id"], bot_id))
-                self.bot_activity.pop(bot_id, None)
-                stopped.append(bot_id)
+                self.sandbox.cancel(db, turn.key)
+                self.sandbox_flow.forget(db, turn)
+                text = "申请已取消，未执行" if turn.phase == "paused" else "文件操作已执行，后续处理已停止"
+                self.sandbox_flow.notice(db, data, turn, text)
+                if turn.bot not in stopped:
+                    stopped.append(turn.bot)
         return {"stopped": stopped}
 
     @staticmethod
@@ -1435,7 +1685,8 @@ class Workspace:
         )
         return {**message, "sequence": inserted.lastrowid}
 
-    def append(self, db, conversation_id, role, content, bot_id=None, reply_to=None, message_id=None, request_hash=None, reply_visible=True, attachments=None):
+    def append(self, db, conversation_id, role, content, bot_id=None, reply_to=None, message_id=None,
+               request_hash=None, reply_visible=True, attachments=None, sandbox_request=None):
         message = {"id": message_id or uuid4().hex, "conversation_id": conversation_id, "role": role,
                    "bot_id": bot_id, "text": content, "reply_to": reply_to, "created_at": now()}
         if message_id:
@@ -1444,6 +1695,8 @@ class Workspace:
             message["reply_visible"] = False
         if attachments:
             message["attachments"] = attachments
+        if sandbox_request:
+            message["sandboxRequest"] = sandbox_request
         return self.store_message(db, message, request_hash)
 
     def get_message(self, db, message_id):
@@ -1601,7 +1854,7 @@ class Workspace:
         lines = ["\n\n[投票记录同步] 以下是当前群最近的投票结果和公开过程，可直接作为本轮回答的事实依据。"]
         for (payload,) in reversed(rows):
             raw = json.loads(payload)
-            view = VotingSession(raw).public()
+            view = VotingSession(raw).model_view()
             participants = {row["id"]: row.get("name") or row["id"] for row in view.get("participants", [])}
             items = {row["id"]: row for row in view.get("items", []) if row.get("id")}
             author = lambda item_id: participants.get(items.get(item_id, {}).get("author_id"), "未知模型")
@@ -1695,7 +1948,9 @@ class Workspace:
             "不要为了形式强制引用原消息或 @ 其他 Bot；只有确有必要时才使用 @ 或引用语义。"
         ) if allow_silence else ""
         voting_instruction = ""
-        tools = self.tools_for_bot(bot)
+        origin = {"conversationId": conversation_id, "messageId": reply_to} if not allow_silence else None
+        research = bool(origin and research_allowed(bot))
+        tools = self.tools_for_bot(bot, research=research)
         if can_start_vote:
             tools = [*tools, VOTING_START_TOOL]
             voting_instruction = (
@@ -1708,7 +1963,7 @@ class Workspace:
                 + json.dumps(voting_members, ensure_ascii=False) + "\n"
             )
 
-        def execute_tool(name, arguments):
+        def execute_tool(name, arguments, frame):
             if stopped():
                 raise ModelInterrupted("模型回答已中断")
             if activity_id:
@@ -1722,7 +1977,8 @@ class Workspace:
                     if vote["status"] == "approval_required":
                         return vote
                     return {"voting_session_id": vote["id"], "topic": vote["topic"], "status": vote["status"]}
-                return self.execute_agent_tool(bot["id"], {"tool": name, "arguments": arguments})
+                return self._model_tool(bot, name, arguments, origin,
+                                        Source("chat", conversation_id, reply_to, frame, activity_id))
             finally:
                 if activity_id and not stopped():
                     self.set_bot_activity(bot["id"], activity_id, conversation_id, "responding")
@@ -1732,8 +1988,9 @@ class Workspace:
                 bot,
                 history,
                 tools,
-                execute_tool,
-                instructions_extra=group_context + silence_instruction + vote_context + voting_instruction,
+                ToolExecutor(execute_tool),
+                instructions_extra=group_context + silence_instruction + vote_context + voting_instruction
+                                   + (RESEARCH_INSTRUCTIONS if research else ""),
                 should_stop=stopped,
             )
             if content is None or stopped():
@@ -1741,6 +1998,10 @@ class Workspace:
             role = "bot"
             if allow_silence and content.strip().casefold() in {"[no_reply]", "no_reply", "[no reply]"}:
                 return None
+        except ResearchHandoff as sent:
+            return sent.receipt
+        except SandboxHandoff as pending:
+            return pending.notice
         except ModelInterrupted:
             return None
         except ModelError as error:
@@ -1756,6 +2017,7 @@ class Workspace:
     def drop_task(self, task_id, payload=None):
         with self.state(write=True) as (_, data):
             task = find(data.get("tasks", []), task_id, "任务")
+            self.research.stop(data, task)
             data["tasks"] = [item for item in data.get("tasks", []) if item.get("id") != task_id]
             return {"task": task}
 
@@ -1803,6 +2065,8 @@ class Workspace:
         approved = boolean(payload.get("approved"), "审批结果")
         with self.state(write=True) as (_, data):
             task = find(data["tasks"], task_id, "任务")
+            if task.get("action") == "thread":
+                raise ApiError("请在工作流对应的审批节点操作", 409)
             if task["status"] != "pending_approval":
                 raise ApiError("任务当前无需审批", 409)
             if approved:
@@ -1836,19 +2100,30 @@ class Workspace:
 
     def update_model(self, model_id, payload):
         try:
-            return {"model": self.models.update(model_id, payload)}
+            with self.state(write=True) as (db, data):
+                previous = self.models.get_public(model_id)
+                model = self.models.update(model_id, payload)
+                if any(previous.get(key) != model.get(key) for key in ("model", "base_url")):
+                    for bot in data["bots"]:
+                        if bot.get("model_id") == model_id or model_id in bot.get("sandbox_reviewers", []):
+                            self.sandbox.policy_changed(db, bot)
+                        if bot.get("research_model_id") == model_id:
+                            bot.pop("research_model_id")
+                            self.research.cancel_active(data, bot["id"])
+                return {"model": model}
         except ValueError as error:
             raise ApiError(str(error)) from error
 
     def delete_model(self, model_id):
-        with self.state() as (_, data):
-            users = [bot["name"] for bot in data["bots"] if bot["model_id"] == model_id]
-        if users:
-            raise ApiError(f"模型仍被 {', '.join(users)} 使用", 409)
-        try:
-            return self.models.delete(model_id)
-        except ValueError as error:
-            raise ApiError(str(error)) from error
+        with self.state(write=True) as (_, data):
+            users = [bot["name"] for bot in data["bots"] if bot["model_id"] == model_id
+                     or model_id in bot.get("sandbox_reviewers", [])]
+            if users:
+                raise ApiError(f"模型仍被 {', '.join(users)} 使用", 409)
+            try:
+                return self.models.delete(model_id)
+            except ValueError as error:
+                raise ApiError(str(error)) from error
 
     def discover_models(self, payload):
         try:

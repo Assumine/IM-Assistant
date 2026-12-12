@@ -47,7 +47,7 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
   onRedo: () => void
   onRun: () => void
   onRunFrom: (nodeId: string) => void
-  onRunStep: (nodeId: string) => void
+  onRunStep?: (nodeId: string) => void
   onRetry: (stepId: string) => void
   onDecide: (stepId: string, approved: boolean) => void
   onStopStep: (stepId: string) => void

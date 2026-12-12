@@ -26,6 +26,94 @@ Object.assign(globalThis, {
 
 const { BotSync } = await import('./bot-sync.ts')
 const { HostClient, parseEvent } = await import('../client/host-client.ts')
+const { LocalHost } = await import('../demo/local-host.ts')
+const { approveModuleGrant, waitForModuleGrant, onModuleGrantRequested } = await import('../lib/module-grants.ts')
+
+test('failed grant writes unblock the settings form and a later retry can succeed', async (t) => {
+  const previous = globalThis.window
+  Object.assign(globalThis, { window: new EventTarget() })
+  const off = onModuleGrantRequested(({ module }) => { void approveModuleGrant(module) })
+  t.after(() => { off(); Object.assign(globalThis, { window: previous }) })
+  let fail = true
+  t.mock.method(globalThis, 'fetch', async () => fail
+    ? Response.json({ error: '写入失败' }, { status: 503 })
+    : Response.json({ grant: { granted: true } }))
+  await assert.rejects(waitForModuleGrant('threads', '自主研究'), /写入失败/)
+  fail = false
+  assert.equal(await waitForModuleGrant('threads', '自主研究'), true)
+})
+
+test('Bot settings, Threads and manual research runs use the same local host and Bot identity', async (t) => {
+  const host = new LocalHost('test')
+  const state = {
+    bots: [{ id: 'a', name: '策划', model_id: 'm', kind: 'permanent' }], models: [{ id: 'm', name: '本地' }],
+    conversations: [{ id: 'one', kind: 'direct', bot_id: 'a' }], devices: [], messages: [], tasks: [],
+  }
+  const inputs: Record<string, unknown>[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    const path = url.split('?')[0]
+    if (options.body) inputs.push(JSON.parse(String(options.body)))
+    if (path === '/api/state') return Response.json({ ...state, message_revision: 0, state_version: '0' })
+    if (path === '/api/bots/a') return Response.json(state.bots[0])
+    if (path === '/api/sync') return Response.json({ cursor: 0, state_version: '1', state: {
+      ...state, bots: [{ ...state.bots[0], research_model_id: 'm', capabilities: ['research.manage'] }],
+      tasks: [{ id: 'manual', bot_id: 'a', conversation_id: null, action: 'thread', status: 'working' },
+        { id: 'group', bot_id: 'a', conversation_id: 'other', action: 'thread', status: 'working' }],
+    } })
+    if (path === '/api/threads') return Response.json({ botId: 'a', taskId: 'manual' })
+    if (path === '/api/bots/a/agent-tools') return Response.json({ result: { runId: 'run' } })
+    if (path === '/api/workflow-runs/run') return Response.json({ run: { id: 'run' } })
+    throw new Error('unexpected request ' + url)
+  })
+  const { bot } = await host.call('updateBot', { id: 'direct:a', model_id: 'm', research_enabled: true })
+  assert.deepEqual(inputs[0], { model_id: 'm', research_enabled: true })
+  assert.deepEqual(bot.capabilities, ['research.manage'])
+  assert.deepEqual(bot.work.map((item) => item.id), ['manual'])
+  const thread = await host.call('startThread', { botId: 'direct:a', text: '核对' })
+  assert.equal(thread.botId, 'direct:a')
+  const result = await host.call('startResearchRun', {
+    owner: 'a', id: 'path', title: '提取', input: '23 箱', acceptance: '给出数量', revision: 4, requestId: 'new-job',
+  })
+  assert.deepEqual(result, { run: { id: 'run' } })
+  assert.equal(inputs[2].tool, 'research_start')
+  assert.equal(inputs[2].arguments.revision, 4)
+  assert.equal(inputs[2].arguments.request_id, 'new-job')
+})
+
+test('sandbox files stay scoped to the chosen Bot and review sends only the original digest', async (t) => {
+  const host = new LocalHost('test')
+  const writes: { url: string; body: unknown }[] = []
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url.startsWith('/api/state?')) return Response.json({ bots: [{ id: 'a' }], messages: [], tasks: [] })
+    if (url.startsWith('/api/sync?')) return Response.json({ messages: [], cursor: 0 })
+    writes.push({ url, body: JSON.parse(String(options.body)) })
+    return Response.json(url === '/api/sandbox/files/a' ? { files: ['记录.md'] } : {})
+  })
+  const operation = { action: 'list' }
+  assert.deepEqual(await host.call('sandboxFile', { botId: 'a', operation, command: 'unused' }), { files: ['记录.md'] })
+  await assert.rejects(host.call('sandboxFile', { botId: 'other', operation }), /找不到 Bot/)
+  await host.call('sandboxAccess', { botId: 'a', access: 'read' })
+  await host.call('sandboxReviewers', { botId: 'a', reviewers: ['r'], approved: true })
+  await host.call('sandboxDecide', { id: 'review', approved: true, digest: 'signed', operation, botId: 'other' })
+  assert.deepEqual(writes, [
+    { url: '/api/sandbox/files/a', body: operation },
+    { url: '/api/bots/a', body: { sandbox_access: 'read' } },
+    { url: '/api/bots/a', body: { sandbox_reviewers: ['r'] } },
+    { url: '/api/sandbox/requests/review/decision', body: { approved: true, digest: 'signed' } },
+  ])
+})
+
+test('sandbox edit preserves Unicode and asks for an overwrite if a patch is ambiguous', async () => {
+  const { fileChange } = await import('../lib/sandbox.ts')
+  const file = { content: '第一天 🎨 结束', path: '记录.md', revision: 'v' }
+  for (const updated of ['第一天 🌙 结束', '第一天 🎨 结束了', '在第一天 🎨 结束', '第一天 🎨 结']) {
+    const change = fileChange(file, updated)
+    assert.equal(change.action, 'edit')
+    assert.equal(file.content.replace(change.before!, () => change.after!), updated)
+  }
+  assert.equal(fileChange({ ...file, content: '重复重复' }, '重复改动').action, 'overwrite')
+  assert.equal(fileChange({ ...file, content: '' }, '内容').action, 'overwrite')
+})
 
 /** A store whose host is never reached, and the alerts it passes on. */
 function storeWithAlerts() {
@@ -63,6 +151,24 @@ test("a model list the computer read again replaces that login's, and only that 
   assert.deepEqual(store.modelsFor('gemini', null), list('argon'))
   assert.deepEqual(store.modelsFor('gemini', 'pro-7'), list('neon'))
   assert.equal(store.modelsFor('codex', null), null)
+})
+
+test('a compact update from another run refreshes the watched run without switching it', async () => {
+  const asked: unknown[] = []
+  const run = { id: 'watched', status: 'done', steps: [] }
+  const transport: HostTransport = {
+    call: (method, body) => method === 'workflowRun' ? (asked.push(body), Promise.resolve({ run })) : new Promise(() => {}),
+    stream: () => () => {},
+  }
+  const { store, receive } = storeWithAlerts()
+  const client = new HostClient(transport)
+  Object.defineProperty(store, 'live', { get: () => client })
+  store.setWorkflowSession({ id: 'w', dirty: false, runId: 'watched', followLive: true })
+  receive({ type: 'workflow', change: 'run', workflowId: 'other', runId: 'x' })
+  receive({ type: 'workflow', change: 'run', workflowId: 'w', runId: 'concurrent' })
+  await new Promise((resolve) => setTimeout(resolve))
+  assert.deepEqual(asked, [{ runId: 'watched' }])
+  assert.deepEqual(store.workflowRun, run)
 })
 
 test("a step run on its own is read again on its event, only while its workflow is open", async () => {

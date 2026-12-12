@@ -27,6 +27,19 @@ test('a Bot-started vote follows its source message, before the initiating reply
   assert.deepEqual(merged.map((item) => item.id), ['message-1', 'voting-vote-1', 'message-2'])
 })
 
+test('a user vote follows chat time and never attaches to the separator or a previous vote', () => {
+  const items: ChatItem[] = [
+    { id: 'separator', kind: 'separator', date: 100 },
+    { id: 'message-1', kind: 'entry', entry: entry('message-1', 100), groupStart: true },
+    { id: 'message-2', kind: 'entry', entry: entry('message-2', 300), groupStart: true },
+  ]
+  const vote = (id: string, at: number) => ({
+    id, created_at: new Date(at).toISOString(), source_message_id: null,
+  }) as VotingSession
+  const merged = mergeVotingItems(items, [vote('live', 400), vote('first', 200)])
+  assert.deepEqual(merged.map((item) => item.id), ['separator', 'message-1', 'voting-first', 'message-2', 'voting-live'])
+})
+
 test('a pending Bot vote request follows the message that authorized it', () => {
   const items: ChatItem[] = [
     { id: 'message-1', kind: 'entry', entry: entry('message-1', 100), groupStart: true },

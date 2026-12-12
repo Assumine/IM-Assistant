@@ -9,6 +9,7 @@ import { useModel } from '../../lib/observable'
 import { prefs, usePref } from '../../lib/prefs'
 import { WindowBarSlots } from '../WindowBar'
 import { useTr } from '../../lib/use-language'
+import { SandboxReview } from '../SandboxReview'
 import { useScreenViewed } from '../../store/analytics'
 import { useStore } from '../../store/context'
 import { createWorkflow, deleteWorkflow, fetchWorkflow, fetchWorkflowRun, renameWorkflow, restoreWorkflowVersion, retryWorkflowStep, runWorkflowStep, saveWorkflowGraph, saveWorkflowScript, setWorkflowEnabled, startWorkflowRun, stopWorkflowRun, stopWorkflowStep, decideWorkflowStep, workflowRuns, workflowVersion, workflowVersions } from './api'
@@ -21,7 +22,7 @@ import { WorkflowChat } from './WorkflowChat'
 import { ChatSidePanel, useSidePanelWidth } from '../chat/ChatSidePanel'
 import type { BotRef } from '../../lib/bot-ref'
 import type { RosterItem } from '../../store/app-model'
-import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, type Graph, type RunDetail, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, researchLabel, type Graph, type RunDetail, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
 import './workflows.css'
 
 /** What the canvas keeps beside the chat. */
@@ -66,6 +67,10 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const [renaming, setRenaming] = useState(false)
   const [name, setName] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
+  const [researchOpen, setResearchOpen] = useState(false)
+  const [material, setMaterial] = useState('')
+  const [acceptance, setAcceptance] = useState('')
+  const researchRequest = useRef<string | null>(null)
   const [scriptOpen, setScriptOpen] = useState(false)
   const [scriptText, setScriptText] = useState('')
   const scriptDirty = useRef(false)
@@ -96,7 +101,11 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const historical = viewed !== null && versionGraph === null
   const shown = versionGraph ?? (viewed && historical ? viewed.graph : graph)
   const steps = [...(historical ? viewed.steps : liveRun?.steps ?? []), ...solo]
-  const live = !!liveRun && (liveRun.status === 'running' || liveRun.status === 'approval' || liveRun.status === 'stopping')
+  const displayedRun = viewed ?? liveRun
+  const review = summary?.runChange?.review
+  const reviewing = review?.phase === 'review_pending' && review.runId === displayedRun?.id
+  const live = reviewing || (!!displayedRun && (displayedRun.status === 'running' || displayedRun.status === 'approval'
+    || displayedRun.status === 'stopping'))
   const screen: Screen = !selected ? 'workflows' : versionGraph || historical ? 'workflowRun' : 'workflowEditor'
   useScreenViewed(screen, selected)
 
@@ -166,6 +175,10 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     setReady(false)
     setViewed(null)
     setSolo([])
+    setResearchOpen(false)
+    setMaterial('')
+    setAcceptance('')
+    researchRequest.current = null
     followRef.current = true
     void (async () => {
       try {
@@ -207,11 +220,11 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     // The run opened from history is a snapshot. Keep that snapshot current, or Stop
     // leaves it on "Waiting 0s" after the host has already finished.
     setViewed((current) => (current?.id === run.id ? run : current))
-    if (!followRef.current) return
     if (runIdRef.current && run.id !== runIdRef.current) return
+    setRuns((current) => upsertRun(current, run))
+    if (!followRef.current) return
     runIdRef.current = run.id
     setLiveRun(run)
-    setRuns((current) => upsertRun(current, run))
     sync(selected, dirtyRef.current)
   }, [store.workflowRun])
 
@@ -310,10 +323,27 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     }
   }
 
-  const run = async (fromNodeId?: string) => {
+  const run = async (fromNodeId?: string, submitResearch = false) => {
     if (!selected || await settle() !== 'ok') return
+    if (summary?.researchOwner && !summary.enabled) {
+      setNotice('请先启用研究路径')
+      return
+    }
+    if (summary?.researchOwner && !submitResearch) {
+      setResearchOpen(true)
+      return
+    }
     try {
-      const { run: started } = await startWorkflowRun(await store.ready(), selected, crypto.randomUUID(), fromNodeId)
+      const client = await store.ready()
+      const { run: started } = summary?.researchOwner
+        ? await client.call<{ run: RunDetail }>('startResearchRun', {
+            id: selected, owner: summary.researchOwner, revision: saver.current?.revision ?? summary.revision,
+            title: summary.title, input: material.trim(), acceptance: acceptance.trim(),
+            requestId: researchRequest.current ??= crypto.randomUUID(),
+          })
+        : await startWorkflowRun(client, selected, crypto.randomUUID(), fromNodeId)
+      researchRequest.current = null
+      setNotice(null)
       runIdRef.current = started.id
       followRef.current = true
       setViewed(null)
@@ -345,6 +375,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       {chrome || !selected ? (
       <WorkflowHud
         title={summary?.title ?? ''}
+        researchState={ready && !previewId && !historical && (!live || reviewing) ? researchLabel(summary, graph) : undefined}
         enabled={summary?.enabled ?? true}
         graph={ready ? shown : null}
         steps={[...stepMap.values()]}
@@ -395,7 +426,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           onRedo={redo}
           onRun={() => void run()}
           onRunFrom={(nodeId) => void run(nodeId)}
-          onRunStep={(nodeId) => void step(nodeId)}
+          onRunStep={summary?.researchOwner ? undefined : (nodeId) => void step(nodeId)}
           onRetry={(stepId) => void retry(stepId)}
           onDecide={(stepId, approved) => void decide(stepId, approved)}
           onStopStep={(stepId) => void haltStep(stepId)}
@@ -415,7 +446,9 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           {calls.map((step) => (
             <VStack key={step.id} gap={4}>
               <Text weight="semibold">{step.title || step.kind}</Text>
-              {step.status === 'approval' ? (
+              {step.status === 'approval' && step.sandboxRequest ? (
+                <SandboxReview id={step.sandboxRequest} />
+              ) : step.status === 'approval' ? (
                 <HStack gap={8}>
                   <Button onClick={() => void decide(step.id, true)}>Approve</Button>
                   <Button onClick={() => void decide(step.id, false)}>Reject</Button>
@@ -427,6 +460,16 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           ))}
         </div>
       ) : null}
+      <Dialog open={researchOpen} title="运行研究路径" message={summary?.title}
+        actions={[{ title: '开始研究', disabled: !material.trim() || !acceptance.trim(), action: () => void run(undefined, true) }]}
+        onClose={() => setResearchOpen(false)}>
+        <VStack gap={8}>
+          <textarea data-autofocus className="workflow-input" rows={5} value={material} aria-label="本轮材料"
+            placeholder="本轮要研究的内容和原始材料" onChange={(e) => { setMaterial(e.target.value); researchRequest.current = null }} />
+          <input className="workflow-input" value={acceptance} aria-label="验收标准" placeholder="需要核对哪些事实？"
+            onChange={(e) => { setAcceptance(e.target.value); researchRequest.current = null }} />
+        </VStack>
+      </Dialog>
       <Dialog open={renaming} title="Rename" actions={[{ title: 'Rename', action: () => void rename() }]} onClose={() => setRenaming(false)}>
         <input className="workflow-input" data-autofocus aria-label={tr('Name')} value={name} onChange={(event) => setName(event.target.value)} />
       </Dialog>
@@ -606,12 +649,24 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   async function retry(stepId: string) {
-    const { step: result } = await retryWorkflowStep(await store.ready(), stepId)
-    setSolo((current) => [...current, result])
+    const run = viewed ?? liveRun
+    try {
+      const { step: result } = await retryWorkflowStep(await store.ready(), stepId)
+      if (run?.steps.some((item) => item.id === stepId)) await adoptRun(run.id)
+      else setSolo((current) => [...current, result])
+    } catch (error) {
+      if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    }
   }
 
   async function decide(stepId: string, approved: boolean) {
-    await decideWorkflowStep(await store.ready(), stepId, approved)
+    const run = viewed ?? liveRun
+    try {
+      await decideWorkflowStep(await store.ready(), stepId, approved)
+      if (run) await adoptRun(run.id)
+    } catch (error) {
+      if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    }
   }
 
   async function haltStep(stepId: string) {

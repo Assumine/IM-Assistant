@@ -1,6 +1,8 @@
 import type { Bot, BotActivityState, Entry, EntryData, Hello } from '@shared/models'
 import type { WorkTask } from '@shared/work'
 import { requestModuleGrant, waitForModuleGrant, type ModuleKey } from '../lib/module-grants'
+import { publishSandboxRequests } from '../lib/sandbox'
+import { publishVotingIndex } from '../lib/voting-feed'
 
 const GROUP_PREFIX = 'group:'
 const DIRECT_PREFIX = 'direct:'
@@ -24,6 +26,9 @@ interface LocalBot {
   device_id: string | null
   approval_mode: 'ask' | 'auto' | 'full'
   manage_team?: boolean
+  research_model_id?: string | null
+  sandbox_generation?: number
+  sandbox_revision?: string
   created_by?: string | null
   capabilities?: string[]
 }
@@ -56,6 +61,7 @@ interface LocalAttachment {
 
 interface LocalMessage {
   id: string
+  sandboxRequest?: string
   sequence: number
   conversation_id: string
   role: 'user' | 'bot' | 'system'
@@ -90,6 +96,8 @@ interface LocalModel {
 
 interface LocalThreadMessage {
   id: string
+  sandboxRequest?: string
+  sandboxEvent?: boolean
   role: 'user' | 'assistant' | 'system'
   text: string
   createdAt: string
@@ -112,6 +120,7 @@ interface LocalTask {
   updatedAt?: string
   threadTitle?: string
   threadMessageCount?: number
+  sandboxNotice?: { index: number; text: string }
   threadMessages?: LocalThreadMessage[]
 }
 
@@ -141,7 +150,10 @@ interface LocalMetadata {
   tasks: LocalTask[]
   moduleGrants?: Record<ModuleKey, { granted: boolean; grantedAt: string | null }>
   moduleApprovalRequests?: { id: string; module: ModuleKey; origin: string; status: string }[]
+  sandboxPending?: string[]
+  votingIndex?: string
   botActivity?: Record<string, LocalBotActivity>
+  workflowActivity?: Record<string, { runId: string; stepId: string; status: string; review?: { runId: string; phase: string } }>
 }
 
 interface LocalState extends LocalMetadata {
@@ -203,9 +215,9 @@ export class LocalHost {
     return 'im-assistant-prototype'
   }
 
-  private async request<T>(path: string, method = 'GET', body?: unknown): Promise<T> {
+  private async request<T>(path: string, method = 'GET', body?: unknown, signal?: AbortSignal): Promise<T> {
     const response = await fetch(`/api${path}`, {
-      method,
+      method, signal,
       headers: body === undefined ? undefined : { 'Content-Type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
@@ -216,7 +228,8 @@ export class LocalHost {
       if (response.status === 403 && payload && typeof payload === 'object' && payload.code === 'module_approval_required') {
         const module = payload.module
         if (module === 'threads' || module === 'workflows') {
-          if (await waitForModuleGrant(module, '当前操作')) return this.request<T>(path, method, body)
+          const enablingResearch = !!body && typeof body === 'object' && 'research_enabled' in body && body.research_enabled === true
+          if (await waitForModuleGrant(module, enablingResearch ? '自主研究' : '当前操作')) return this.request<T>(path, method, body)
         }
       }
       throw new LocalApiError(response.status, message, payload && typeof payload === 'object' && typeof payload.code === 'string' ? payload.code : null)
@@ -318,7 +331,7 @@ export class LocalHost {
         text: message.text,
         ...(message.role === 'user' ? { status: 'sent', clientNonce: message.clientNonce ?? this.messageClientNonces.get(message.id) } : {}),
         ...(message.role === 'bot' ? { final: true, author: message.bot_id ? this.directChatId(message.bot_id) : undefined } : {}),
-        ...(message.role === 'system' ? { style: 'info' } : {}),
+        ...(message.role === 'system' ? { style: 'info', sandboxRequest: message.sandboxRequest } : {}),
         ...(target && message.reply_to ? { replyTo: { id: message.reply_to, author: authorName(target), text: target.text } } : {}),
         ...(message.reactions?.length ? { reactions: message.reactions.filter((reaction) => reaction.reacted).map((reaction) => reaction.emoji) } : {}),
         ...(message.attachments?.length ? { attachments: message.attachments } : {}),
@@ -339,7 +352,7 @@ export class LocalHost {
 
   private workFor(state: LocalState, conversationId: string | null, botId: string | null): WorkTask[] {
     return state.tasks
-      .filter((task) => (conversationId ? task.conversation_id === conversationId : task.bot_id === botId))
+      .filter((task) => task.conversation_id ? task.conversation_id === conversationId : !!botId && task.bot_id === botId)
       .map((task) => ({
         id: task.id,
         title: task.threadTitle ?? `${GROUP_ACTION_LABELS[task.action] ?? task.action} · ${state.bots.find((bot) => bot.id === task.bot_id)?.name ?? 'Bot'}`,
@@ -592,7 +605,8 @@ export class LocalHost {
         ? { text: message.text, status: 'sent', ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
         : message.role === 'assistant'
           ? { text: message.text, final: true, author, ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
-          : { text: message.text, style: 'error', ...(message.attachments?.length ? { attachments: message.attachments } : {}) },
+          : { text: message.text, style: message.sandboxEvent ? 'info' : 'error', sandboxRequest: message.sandboxRequest,
+              ...(message.attachments?.length ? { attachments: message.attachments } : {}) },
       seq: index + 1,
       rev: this.stamp(),
       turn: 1,
@@ -621,6 +635,11 @@ export class LocalHost {
   }
 
   private requestPendingGrants(state: LocalState) {
+    if (state.votingIndex) publishVotingIndex(state.votingIndex)
+    publishSandboxRequests(state.sandboxPending ?? [], JSON.stringify([
+      state.bots.map((bot) => [bot.id, bot.name, bot.sandbox_generation, bot.sandbox_revision]),
+      state.models?.map((model) => [model.id, model.name]),
+    ]))
     for (const request of state.moduleApprovalRequests ?? []) {
       if (request.status !== 'pending' || this.requestedGrantRequests.has(request.id)) continue
       this.requestedGrantRequests.add(request.id)
@@ -663,6 +682,12 @@ export class LocalHost {
       }
 
       if (incoming.state) {
+        for (const [workflowId, update] of Object.entries(state.workflowActivity ?? {})) {
+          const prev = previous.workflowActivity?.[workflowId]
+          if (prev?.runId === update.runId && prev.stepId === update.stepId && prev.status === update.status
+            && prev.review?.runId === update.review?.runId && prev.review?.phase === update.review?.phase) continue
+          this.emit({ type: 'workflow', change: 'run', workflowId, runId: update.runId })
+        }
         const botIds = new Set(state.bots.map((bot) => bot.id))
         const groupIds = new Set(state.conversations.map((conversation) => conversation.id))
         const removedBots = previous.bots.filter((bot) => !botIds.has(bot.id)).map((bot) => this.directChatId(bot.id))
@@ -671,6 +696,15 @@ export class LocalHost {
           this.emit({ type: 'bot', bot: { id, deleted: true, rev: this.stamp() } })
         }
         const taskIds = new Set(state.tasks.map((task) => task.id))
+        // Resolving a file request edits a notice in place, even when no new message was appended.
+        const oldTasks = new Map(previous.tasks.map((task) => [task.id, task]))
+        for (const task of state.tasks) {
+          const offset = this.threadOffsets.get(task.id)
+          const next = task.sandboxNotice
+          const before = oldTasks.get(task.id)?.sandboxNotice
+          if (next && offset !== undefined && next.index < offset &&
+              (next.index !== before?.index || next.text !== before.text)) this.threadOffsets.set(task.id, next.index)
+        }
         for (const task of previous.tasks) {
           if (!taskIds.has(task.id)) this.threadOffsets.delete(task.id)
         }
@@ -782,7 +816,7 @@ export class LocalHost {
           text: str('text'),
           ...(Array.isArray(b.attachments) ? { attachments: b.attachments } : {}),
         })
-        return { botId: result.botId ?? '', taskId: result.taskId }
+        return { botId: result.botId ? this.directChatId(result.botId) : '', taskId: result.taskId }
       }
       case 'cancelSend': {
         const clientNonce = str('clientNonce')
@@ -957,12 +991,31 @@ export class LocalHost {
           botId: str('botId'),
           offset: Number(b.offset ?? 0),
         })
-      case 'sandboxExec':
-        return this.request('/sandbox/exec', 'POST', {
-          command: str('command'),
-          ...(typeof b.timeout_ms === 'number' ? { timeout_ms: b.timeout_ms } : {}),
-          ...(typeof b.output_limit_bytes === 'number' ? { output_limit_bytes: b.output_limit_bytes } : {}),
+      case 'sandboxOverview':
+        return this.request('/sandbox')
+      case 'sandboxPreview':
+        return this.request(`/sandbox/requests/${encodeURIComponent(str('id'))}`)
+      case 'sandboxDecide': {
+        const result = await this.request(`/sandbox/requests/${encodeURIComponent(str('id'))}/decision`, 'POST', {
+          digest: str('digest'), approved: b.approved,
         })
+        void this.refreshState().catch(() => {}) // The regular sync also retries if the connection drops.
+        return result
+      }
+      case 'sandboxAccess':
+      case 'sandboxReviewers':
+      case 'sandboxFile': {
+        const id = str('botId')
+        if (!state.bots.some((bot) => bot.id === id)) throw new Error('找不到 Bot')
+        const path = `/bots/${encodeURIComponent(id)}`
+        if (method === 'sandboxAccess') {
+          return this.request(path, 'PATCH', { sandbox_access: str('access') })
+        }
+        if (method === 'sandboxReviewers') {
+          return this.request(path, 'PATCH', { sandbox_reviewers: b.reviewers })
+        }
+        return this.request(`/sandbox/files/${encodeURIComponent(id)}`, 'POST', b.operation as Record<string, unknown>)
+      }
       case 'listModels':
         return this.request('/models')
       case 'createModel':
@@ -1043,9 +1096,11 @@ export class LocalHost {
           ...(typeof b.avatarShape === 'string' ? { avatar_shape: b.avatarShape } : {}),
           ...('device_id' in b ? { device_id: b.device_id || null } : {}),
           ...(typeof b.approval_mode === 'string' ? { approval_mode: b.approval_mode } : {}),
+          ...(typeof b.research_enabled === 'boolean' ? { research_enabled: b.research_enabled } : {}),
           ...(typeof b.manageTeam === 'boolean' ? { manage_team: b.manageTeam } : {}),
         })
-        return { bot: this.botForDirect(await this.refreshState(), updated) }
+        const next = await this.refreshState()
+        return { bot: this.botForDirect(next, next.bots.find((item) => item.id === botId) ?? updated) }
       }
       case 'prototypeState':
         return { bots: state.bots, models: state.models, devices: state.devices }
@@ -1130,8 +1185,11 @@ export class LocalHost {
           ...(typeof b.phaseSeconds === 'number' ? { phase_seconds: b.phaseSeconds } : {}),
         })
       }
-      case 'votingSession':
-        return this.request(`/voting-sessions/${encodeURIComponent(str('sessionId'))}`)
+      case 'votingSession': {
+        const query = typeof b.after === 'number' ? `?after=${b.after}` : ''
+        // A live read waits at most ten seconds on the server. Let a stalled connection recover too.
+        return this.request(`/voting-sessions/${encodeURIComponent(str('sessionId'))}${query}`, 'GET', undefined, AbortSignal.timeout(15_000))
+      }
       case 'pendingVotingSessions':
         return this.request('/voting-sessions/pending')
       case 'exportVotingSession':
@@ -1141,6 +1199,17 @@ export class LocalHost {
           violation: b.violation === true,
           ...(typeof b.reason === 'string' && b.reason.trim() ? { reason: b.reason.trim() } : {}),
         })
+      case 'startResearchRun': {
+        const { result } = await this.request<{ result: { runId: string } }>(
+          `/bots/${encodeURIComponent(str('owner'))}/agent-tools`, 'POST', {
+            tool: 'research_start',
+            arguments: {
+              workflow_id: str('id'), revision: b.revision, goal: str('title'), input: str('input'),
+              plan: ['执行所选工作流', '核对材料和结果'], acceptance: str('acceptance'), request_id: str('requestId'),
+            },
+          })
+        return this.request(`/workflow-runs/${encodeURIComponent(result.runId)}`)
+      }
       case 'startWorkflowRun':
         return this.request(`/workflows/${encodeURIComponent(str('id'))}/runs`, 'POST', {
           requestId: str('requestId'), ...(b.fromNodeId ? { fromNodeId: b.fromNodeId } : {}),

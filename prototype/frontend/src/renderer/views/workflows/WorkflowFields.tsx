@@ -9,7 +9,7 @@ import { Text } from '../../components/Text'
 import { useTr } from '../../lib/use-language'
 import { useStore } from '../../store/context'
 import { fetchWorkflow, rotateWorkflowWebhook } from './api'
-import { NOTE_TONES, SHAPES, fieldString, type Node } from './workflow'
+import { NOTE_TONES, SHAPES, fieldString, workflowBotId, type Node } from './workflow'
 import { RoutineScheduleFields } from '../routines/RoutineScheduleFields'
 import { errorText, type RoutineScheduleDraft, type RoutineSchedulePreview } from '../routines/routine'
 import { currentZone } from '../routines/time-zones'
@@ -224,7 +224,7 @@ function AgentFields({ node, readOnly, patch }: { node: Node; readOnly: boolean;
   const tr = useTr()
   const store = useStore()
   const bots = [...store.bots.values()].filter((bot) => !isGroup(bot))
-  const botId = fieldString(node.fields, 'botId')
+  const botId = workflowBotId(fieldString(node.fields, 'botId'), (id) => store.bots.has(id))
   const bot = bots.find((item) => item.id === botId)
   const model = bot?.model || (bot ? store.backendName(bot.backend) : '')
   return (
@@ -233,6 +233,7 @@ function AgentFields({ node, readOnly, patch }: { node: Node; readOnly: boolean;
       <HStack className="workflow-agent-row" gap={6} shrink>
         <ChoicePicker
           selection={botId}
+          disabled={readOnly}
           options={bots.map((item) => ({ id: item.id, label: item.name, leading: <BotAvatar bot={item} size={16} animated={false} /> }))}
           onChange={(id) => patch({ botId: id })}
         />
@@ -279,7 +280,8 @@ function OutputFields({ node, patch }: { node: Node; patch: (fields: Node['field
         onChange={(next) => patch({ target: next })}
       />
       {target === 'chat' ? (
-        <ChoicePicker selection={fieldString(node.fields, 'botId')} options={bots.map((item) => ({ id: item.id, label: item.name }))} onChange={(botId) => patch({ botId })} />
+        <ChoicePicker selection={workflowBotId(fieldString(node.fields, 'botId'), (id) => store.bots.has(id))}
+          options={bots.map((item) => ({ id: item.id, label: item.name }))} onChange={(botId) => patch({ botId })} />
       ) : null}
     </VStack>
   )

@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useState, type ReactNode } from 'react'
+import { actorProgress, stageSummary, stageTitle, voteStage, VOTE_STAGES } from '@shared/vote-activity'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, Spinner } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
@@ -12,16 +13,15 @@ import {
   fieldNumber,
   fieldText,
   phaseIndex,
-  VOTING_PHASE_LABELS,
   type VotingParticipant,
   type VotingRecord,
   type VotingSession,
 } from '@shared/voting'
 import { AuthorLabel } from '../chat/ChatRows'
 import { VotingView } from './VotingView'
+import { BallotLedger, LiveCounts, StageTime, VotingIssues } from './VotingActivity'
+import { useVotingSession } from './useVoting'
 import './voting.css'
-
-const SHOW_FULL_TICKET = false
 
 const RESULT_GROUPS = [
   { key: 'consensus', label: '共识', shortLabel: '共识', tone: 'consensus' },
@@ -167,7 +167,7 @@ function reportSourceLabel(report: VotingRecord) {
 
 function reportSourceText(report: VotingRecord) {
   const original = asRecord(report.original)
-  return fieldText(original, 'point', 'first', 'text', 'second')
+  return [fieldText(original, 'point', 'first', 'text'), fieldText(original, 'basis', 'second')].filter(Boolean).join(' ')
 }
 
 function reportDecisionLabel(report: VotingRecord) {
@@ -320,7 +320,7 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
   const first = round === '1'
   const data = asRecord(session.rounds[round])
   const opened = Object.prototype.hasOwnProperty.call(data, 'actual_voter_count')
-  const counts = asRecord(data.counts)
+  const counts = asRecord(data.counts ?? data.provisional_counts)
   const items = first ? session.items : session.items.filter((item) => Object.prototype.hasOwnProperty.call(counts, fieldText(item, 'id')))
   const submitting = first && session.phase === 'submission' && session.status === 'running'
   const consensus = Object.values(counts).filter((entry) => asRecord(entry).consensus === true).length
@@ -339,7 +339,7 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
       ].filter(Boolean).join(' · ')
     : submitting
       ? `${session.progress.submitted}/${session.progress.expected} 位模型已提交`
-      : `${first ? `${items.length} 项结论 · ` : ''}等待开票${session.phase === (first ? 'ballot_1' : 'ballot_2') ? ` · ${session.progress.submitted}/${session.progress.expected} 已提交` : ''}`
+      : session.phase === 'ballot_' + round ? `暂计 · ${session.progress.submitted}/${session.progress.expected} 已投票` : `${items.length} 项结论`
   const title = first
     ? opened ? '首轮投票结果' : '首轮投票'
     : opened ? '次轮投票结果' : '次轮投票'
@@ -347,10 +347,10 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
   return (
     <section className={`inline-vote-vote-round round-${round}${opened ? ' is-opened' : ''}`} aria-label={title}>
       <HistoryHeading title={title} detail={detail} icon={opened ? 'checkmark.circle' : 'chart.bar'} />
+      {opened ? <BallotLedger session={session} round={round} /> : null}
       {session.participants.map((participant) => {
         const proposals = items.filter((item) => fieldText(item, 'author_id') === participant.id)
-        const waiting = submitting && !proposals.length && session.stage.pending.includes(participant.id)
-        if (!proposals.length && !waiting) return null
+        if (!proposals.length) return null
         return (
           <div key={participant.id} className="inline-vote-model-stream">
             <AuthorHeader participant={participant} participants={participants} />
@@ -361,20 +361,13 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
               return (
                 <div key={itemId} className={`inline-vote-history-item${stats.consensus === true ? ' consensus' : ''}`}>
                   <TimelineSpeaker participant={participant} participants={participants} showAuthor={false}>
-                    <Text size="callout" tone="text"><span className="inline-vote-item-number">#{itemOrdinal(session, itemId)}</span>{itemText(session, itemId)}</Text>
+                    <Text size="callout" tone="text">{!submitting && <span className="inline-vote-item-number">#{itemOrdinal(session, itemId)}</span>}{itemText(session, itemId)}</Text>
                     {stateNote ? <Text size="footnote" tone="tertiary">{stateNote}</Text> : null}
                   </TimelineSpeaker>
                   <ItemActivity session={session} itemId={itemId} participants={participants} stats={stats} showDiscussion={first} />
                 </div>
               )
             })}
-            {waiting ? (
-              <div className="inline-vote-history-item">
-                <TimelineSpeaker participant={participant} participants={participants} showAuthor={false} className="reserved">
-                  <span className="inline-vote-reserved-lines"><i /><i /></span>
-                </TimelineSpeaker>
-              </div>
-            ) : null}
           </div>
         )
       })}
@@ -429,87 +422,7 @@ function ChallengeThreads({ session, participants }: { session: VotingSession; p
         </TimelineSpeaker> : null}
       </div>
     )
-  }) : <Text size="footnote" tone="tertiary" className="inline-vote-history-empty">本轮没有质疑。</Text>
-}
-
-function liveNextStep(phase: VotingSession['phase']) {
-  if (phase === 'submission') return '首次参与声明'
-  if (phase === 'abstention_1') return '首轮投票'
-  if (phase === 'ballot_1') return '质疑与回应'
-  if (phase === 'challenge') return '质疑审核'
-  if (phase === 'challenge_review') return '公开回复'
-  if (phase === 'reply') return '回复审核'
-  if (phase === 'reply_review') return '补充陈述'
-  if (phase === 'campaign') return '竞选审核'
-  if (phase === 'campaign_review') return '次轮参与声明'
-  if (phase === 'abstention_2') return '次轮投票'
-  if (phase === 'ballot_2') return '汇总结果'
-  return '已完成'
-}
-
-function liveModelState(session: VotingSession, participant: VotingParticipant, report: VotingRecord) {
-  const phase = session.phase
-  if (session.status === 'awaiting_human') {
-    if (fieldText(report, 'reporter_id') === participant.id) return ['已发起举报', '等待你裁定']
-    if (fieldText(report, 'accused_id') === participant.id) return ['等待举报裁定', '继续后续阶段']
-    return ['举报表决已完成', '等待你裁定']
-  }
-  const next = liveNextStep(phase)
-  const stage = session.stage
-  const tracked = session.status === 'running'
-    && stage.phase === phase
-    && stage.mode === session.mode
-    && stage.actors.length > 0
-  if (tracked && stage.completed.includes(participant.id)) return ['本阶段已完成', next]
-  if (tracked && fieldNumber(stage.failures, participant.id) >= 2) return ['本阶段未完成', next]
-  if (tracked && !stage.actors.includes(participant.id)) return ['等待其他模型', next]
-  if (phase === 'submission') return ['正在整理结论', next]
-  if (phase === 'abstention_1') return ['确认是否参与', next]
-  if (phase === 'ballot_1') return ['正在独立投票', next]
-  if (phase === 'challenge') return ['判断是否质疑', next]
-  if (phase === 'challenge_review') return ['检查质疑内容', next]
-  if (phase === 'reply') {
-    const challenged = session.challenges.some((row) => fieldText(itemOf(session, fieldText(row, 'item_id')) ?? {}, 'author_id') === participant.id)
-    return challenged ? ['正在回应质疑', next] : ['等待回应完成', next]
-  }
-  if (phase === 'reply_review') return ['检查回复内容', next]
-  if (phase === 'campaign') return ['准备补充陈述', next]
-  if (phase === 'campaign_review') return ['检查补充内容', next]
-  if (phase === 'abstention_2') return ['确认是否继续参与', next]
-  if (phase === 'ballot_2') return ['正在进行最终投票', next]
-  return ['正在处理', next]
-}
-
-function LiveModelStates({ session, participants }: { session: VotingSession; participants: Map<string, Bot> }) {
-  const report = session.reports.find((row) => fieldText(row, 'id') === session.pending_report_id) ?? {}
-  return (
-    <section className="inline-vote-live-board" aria-live="polite">
-      <HStack gap={6} align="center">
-        <span className="inline-vote-thinking-dots"><i /><i /><i /></span>
-        <Text size="footnote" weight="semibold" tone="secondary">模型动态</Text>
-        <span className="inline-vote-spacer" />
-        <Text size="footnote" tone="tertiary" tabular>{session.progress.submitted}/{session.progress.expected}</Text>
-      </HStack>
-      <div className="inline-vote-live-grid">
-        {session.participants.map((participant) => {
-          const [action, next] = liveModelState(session, participant, report)
-          const stage = session.stage
-          const failed = session.status === 'running' && fieldNumber(stage.failures, participant.id) >= 2
-          const complete = session.status === 'running' && stage.completed.includes(participant.id)
-          return (
-            <div key={participant.id} className={`inline-vote-live-model${complete ? ' complete' : failed ? ' failed' : ''}`}>
-              <ModelMark participant={participant} participants={participants} size={18} />
-              <VStack gap={1} grow>
-                <Text size="footnote" weight="semibold" tone="text">{participant.name}</Text>
-                <Text size="footnote" tone="secondary">{action}</Text>
-                <Text size="footnote" tone="tertiary">接下来 · {next}</Text>
-              </VStack>
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
+  }) : <Text size="footnote" tone="tertiary" className="inline-vote-history-empty">{session.phase === 'challenge' ? '暂未收到质疑。' : '本轮没有质疑。'}</Text>
 }
 
 function VotingHistory({ session, participants }: { session: VotingSession; participants: Map<string, Bot> }) {
@@ -520,8 +433,6 @@ function VotingHistory({ session, participants }: { session: VotingSession; part
   const campaignCount = session.campaigns.length
   return (
     <div className="inline-vote-history">
-      {live ? <LiveModelStates session={session} participants={participants} /> : null}
-
       <VoteRound session={session} round="1" participants={participants} />
 
       {reached('challenge') ? (
@@ -532,8 +443,6 @@ function VotingHistory({ session, participants }: { session: VotingSession; part
         />
       ) : null}
       {reached('challenge') ? <ChallengeThreads session={session} participants={participants} /> : null}
-      {session.phase === 'challenge' ? <div className="inline-vote-progress-line"><span className="inline-vote-thinking-dots"><i /><i /><i /></span><Text size="footnote" tone="tertiary">模型正在判断是否发起质疑 · {session.progress.submitted}/{session.progress.expected}</Text></div> : null}
-      {session.phase === 'reply' ? <div className="inline-vote-progress-line"><span className="inline-vote-thinking-dots"><i /><i /><i /></span><Text size="footnote" tone="tertiary">条目作者正在回复质疑 · {session.progress.submitted}/{session.progress.expected}</Text></div> : null}
 
       {reached('campaign') ? (
         <HistoryHeading
@@ -551,6 +460,7 @@ function VotingHistory({ session, participants }: { session: VotingSession; part
       {reached('campaign') && !session.campaigns.length && !live ? <Text size="footnote" tone="tertiary" className="inline-vote-history-empty">本轮没有形成补充陈述。</Text> : null}
 
       {reached('ballot_2') ? <VoteRound session={session} round="2" participants={participants} /> : null}
+      <VotingIssues session={session} />
     </div>
   )
 }
@@ -564,43 +474,6 @@ function ResultItem({ session, itemId, outcome }: { session: VotingSession; item
       <span className={`inline-vote-outcome ${outcome.tone}`} title={outcome.label}>{outcome.shortLabel}</span>
     </article>
   )
-}
-
-function useVotingSession(initial: VotingSession) {
-  const store = useStore()
-  const [session, setSession] = useState(initial)
-  const [loading, setLoading] = useState(true)
-  const [error, setError] = useState('')
-
-  useEffect(() => {
-    let stopped = false
-    let timer: number | undefined
-    let busy = false
-    const pull = async () => {
-      if (busy || stopped) return
-      busy = true
-      try {
-        const next = await store.votingSession(initial.id)
-        if (stopped) return
-        setSession((current) => JSON.stringify(current) === JSON.stringify(next) ? current : next)
-        setError('')
-        if (next.status !== 'complete') timer = window.setTimeout(() => void pull(), 1500)
-      } catch (reason) {
-        if (!stopped) setError(reason instanceof Error ? reason.message : String(reason))
-        if (!stopped) timer = window.setTimeout(() => void pull(), 3000)
-      } finally {
-        busy = false
-        if (!stopped) setLoading(false)
-      }
-    }
-    void pull()
-    return () => {
-      stopped = true
-      if (timer !== undefined) window.clearTimeout(timer)
-    }
-  }, [initial.id, store])
-
-  return { session, loading, error }
 }
 
 function ResultOverview({ session, result, participants, compact = false }: { session: VotingSession; result: VotingRecord; participants: Map<string, Bot>; compact?: boolean }) {
@@ -646,60 +519,150 @@ function ResultOverview({ session, result, participants, compact = false }: { se
   )
 }
 
+type SeenVote = { key: string; title: string; lines: string[] }
+
+/** In the transcript every participant keeps their place as the vote advances. */
+function InlineVoteProgress({ session, participants, loading, error, result }: {
+  session: VotingSession; participants: Map<string, Bot>; loading: boolean; error: string
+  result: ReactNode
+}) {
+  const [seen, setSeen] = useState<SeenVote | null>(null)
+  const detailId = useId()
+  const { expected, submitted } = session.progress
+  const finished = session.status === 'complete'
+  const waiting = session.status === 'awaiting_human'
+  const voting = session.phase.startsWith('ballot')
+  const stage = voteStage(session.phase)
+  const title = finished ? '最终结果' : stageTitle(session)
+  const step = session.phase + '/' + (session.stage.report_id || '')
+  const summary = stageSummary(session)
+  const count = waiting ? submitted + ' 票同意' : submitted + '/' + expected + (voting ? ' 已投票' : ' 已提交')
+  const pending = loading || (!!error && !Object.keys(session.activity).length && !finished)
+  const rows = session.participants.map((p) => ({ p, actor: actorProgress(session, p.id) }))
+  const failed = rows.filter(({ actor }) => actor.state === 'failed').length
+  const outcome = session.result
+  const total = outcome ? RESULT_GROUPS.reduce((n, group) => n + resultIds(outcome, group.key).length, 0) : 0
+
+  return <>
+    <section className="vote-activity inline-vote-progress" aria-label={finished ? '投票结果' : '模型动态'} data-paused={!!error || waiting || loading}>
+      <div className="vote-activity-top">
+        <div className="vote-activity-title" role="status" aria-atomic="true">
+          <Text size="caption" weight="semibold">{title}</Text>
+          {!finished && <Text size="caption" tone="secondary" tabular>{count}</Text>}
+        </div>
+        {error ? <Text size="caption" tone="attention">上次进度</Text> :
+          finished ? !loading && <Text size="caption" tone="secondary" truncate tabular>{summary}</Text> :
+          <StageTime deadline={session.deadline} />}
+      </div>
+      <div className="inline-vote-stage-track" aria-label="投票阶段" role="list">
+        {VOTE_STAGES.map(([key, label], i) => <span role="listitem" key={key} title={label} aria-label={label}
+          aria-current={!finished && i === stage ? 'step' : undefined} data-done={finished || i < stage} />)}
+      </div>
+      <div className="inline-vote-content" data-size={finished && session.result ? Math.max(1, Math.min(4, total)) : 4}>
+        {finished ? result : <>
+          <div className="vote-actors">
+            {rows.map(({ p, actor }) => {
+              const key = step + '/' + p.id
+              const lines = pending ? undefined : actor.lines
+              const preview = !pending && (actor.summary || lines?.[0])
+              const paused = pending || !!(error && actor.motion)
+              const label = paused ? (loading ? '同步中' : '等待同步') : actor.label
+              const motion = paused ? '' : actor.motion
+              const icon = paused ? 'clock' : actor.icon
+              return (
+                <div className="vote-actor inline-vote-actor" key={p.id} data-state={paused ? 'queued' : actor.state}>
+                  <span className="vote-person" title={p.name + ' · ' + p.model_id}>
+                    <ModelMark participant={p} participants={participants} />
+                    <Text size="caption" weight="medium" truncate>{p.name}</Text>
+                  </span>
+                  <span className="vote-action-icon" data-motion={motion} aria-hidden="true">
+                    {motion === 'vote' ? <span className="inline-vote-bars"><i /><i /><i /></span> : <Icon name={icon} size={13} />}
+                  </span>
+                  <span className="inline-vote-action" title={actor.summary || label} data-preview={!!preview && actor.state === 'completed'}>
+                    <Text size="caption" truncate className="inline-vote-action-label">{label}</Text>
+                    {preview && <Text size="caption" tone="secondary" truncate className="vote-preview" title={preview}>{preview}</Text>}
+                  </span>
+                  {lines?.length ? <button type="button" className="inline-vote-reveal"
+                    aria-expanded={seen?.key === key} aria-controls={seen?.key === key ? detailId : undefined}
+                    aria-label={p.name + ' · ' + label + ' · ' + (seen?.key === key ? '收起' : '展开')}
+                    onClick={() => setSeen(seen?.key === key ? null : { key, title: p.name + ' · ' + title, lines })}>
+                    <Icon name="chevron.down" size={10} className="vote-chevron" />
+                  </button> : null}
+                </div>
+              )
+            })}
+          </div>
+          <div className="inline-vote-foot">
+            {failed > 0 && <Text size="caption" tone="danger">{failed} 失败</Text>}
+            {error || pending ? <Text size="caption" tone={error ? 'attention' : 'secondary'} truncate>{error || '正在同步投票进度'}</Text> :
+              voting && submitted > 0 ? <LiveCounts session={session} /> :
+              <Text size="caption" tone="secondary" truncate title={summary}>{summary}</Text>}
+          </div>
+        </>}
+      </div>
+    </section>
+    {seen && <div id={detailId} className="inline-vote-reading">
+      <HStack justify="space-between">
+        <Text size="caption" weight="medium" truncate>{seen.title}</Text>
+        <button type="button" className="inline-vote-icon-button" aria-label="收起模型内容" onClick={() => setSeen(null)}>
+          <Icon name="xmark" size={11} />
+        </button>
+      </HStack>
+      <div className="vote-lines">{seen.lines.map((line, i) => <Text size="caption" key={i} className="selectable">{line}</Text>)}</div>
+    </div>}
+  </>
+}
+
 export function InlineVotingRow({ initial, group }: { initial: VotingSession; group: Bot }) {
   const store = useStore()
-  const { session, loading, error } = useVotingSession(initial)
+  const { session: snapshot, loading, error } = useVotingSession(initial.id)
+  const session = snapshot ?? initial
   const [expanded, setExpanded] = useState(false)
   const [open, setOpen] = useState(false)
   const participants = useMemo(() => new Map([...store.bots.values()].map((bot) => [bot.id, bot])), [store.bots])
   const result = session.result
   const live = session.status !== 'complete'
   const showHistory = expanded
-  const firstRound = fieldNumber(asRecord(session.rounds['1']), 'actual_voter_count')
-  const secondRound = fieldNumber(asRecord(session.rounds['2']), 'actual_voter_count')
   const statusLabel = session.status === 'awaiting_human' ? '等待裁定' : session.status === 'complete' ? '已完成' : '进行中'
-  const subtitle = live
-    ? `${VOTING_PHASE_LABELS[session.phase]} · ${session.progress.submitted}/${session.progress.expected} 位提交`
-    : `${session.participants.length} 位模型 · 首轮 ${firstRound} 人投票 · 次轮 ${secondRound} 人投票`
   const resultSummary = result
     ? `${resultIds(result, 'consensus').length} 项共识 · ${resultIds(result, 'common_priority').length} 项优先 · ${resultIds(result, 'fallback').length} 项兜底`
     : ''
   const initiator = participantOf(session, session.initiator_bot_id || '')
-  const origin = initiator ? `由 ${initiator.name} 发起 · ` : ''
   return (
     <div className="chat-row inline-vote-row">
       <article className="inline-vote-card inline-vote-result-card" aria-label={`四模型评审：${session.topic}`}>
         <header className="inline-vote-header inline-vote-result-header">
-          <VStack gap={8} grow>
-            <HStack gap={7} align="center">
-              <span className="inline-vote-kicker-mark"><Icon name="chart.bar" size={12} /></span>
-              <Text size="caption" weight="semibold" tone="secondary">{initiator ? 'Bot 发起投票' : '四模型评审'}</Text>
-              <span className={`inline-vote-live-dot ${session.status}`} aria-hidden />
-              <Text size="footnote" tone="tertiary">{statusLabel}</Text>
-              {startedAt(session.created_at) ? <Text size="footnote" tone="tertiary">· {startedAt(session.created_at)}</Text> : null}
-            </HStack>
-            <HStack gap={10} align="flex-start" className="inline-vote-title-row inline-vote-result-title-row">
-              <span className="inline-vote-avatar-stack">
-                {session.participants.map((participant, index) => <span key={participant.id} style={{ zIndex: 4 - index }}><ModelMark participant={participant} participants={participants} size={26} /></span>)}
-              </span>
-              <VStack gap={3} grow>
-                <Text as="h3" size="title3" weight="semibold" tone="text" className="inline-vote-topic">{session.topic}</Text>
-                <Text size="footnote" tone="secondary">{origin}{subtitle}</Text>
-              </VStack>
-            </HStack>
-          </VStack>
+          <HStack gap={7} className="inline-vote-meta" title={startedAt(session.created_at)}>
+            <span className="inline-vote-kicker-mark"><Icon name="chart.bar" size={12} /></span>
+            <Text size="caption" weight="semibold" tone="secondary" className="inline-vote-label">{initiator ? 'Bot 发起投票' : '四模型评审'}</Text>
+            <span className={`inline-vote-live-dot ${error ? '' : session.status}`} aria-hidden />
+            <Text size="footnote" tone="tertiary">{error ? '同步中断' : statusLabel}</Text>
+            {startedAt(session.created_at) ? <Text size="footnote" tone="tertiary" className="inline-vote-timestamp">· {startedAt(session.created_at)}</Text> : null}
+          </HStack>
+          <HStack gap={10} align="flex-start" className="inline-vote-title-row inline-vote-result-title-row">
+            <VStack gap={3} grow>
+              <Text as="h3" size="title3" weight="semibold" tone="text" className="inline-vote-topic">{session.topic}</Text>
+              {initiator && <Text size="footnote" tone="secondary">由 {initiator.name} 发起</Text>}
+            </VStack>
+          </HStack>
           <HStack gap={4} align="center" className="inline-vote-header-actions inline-vote-result-actions">
-            {session.status === 'awaiting_human' ? <Button kind="secondary" onClick={() => setOpen(true)}>人工裁定</Button> : SHOW_FULL_TICKET ? <Button kind="secondary" onClick={() => setOpen(true)}>完整票册</Button> : null}
+            {session.status === 'awaiting_human' ? <Button kind="secondary" onClick={() => setOpen(true)}>人工裁定</Button> :
+              <button type="button" className="inline-vote-icon-button" aria-label="查看投票详情" title="查看投票详情" onClick={() => setOpen(true)}>
+                <Icon name="arrow.up.right.square" size={14} />
+              </button>}
             <button type="button" className="inline-vote-icon-button" aria-expanded={expanded} aria-label={expanded ? '收起投票历史' : '展开投票历史'} title={expanded ? '收起' : '展开'} onClick={() => setExpanded((value) => !value)}>
               <Icon name={expanded ? 'chevron.up' : 'chevron.down'} size={12} />
             </button>
           </HStack>
         </header>
-        {(showHistory || result || loading || error) ? (
+        {(live || showHistory || result || loading || error) ? (
           <div className="inline-vote-body inline-vote-result-body">
-            {error ? <div className="inline-vote-error"><Icon name="exclamationmark.triangle" size={11} color="var(--warning)" /><Text size="footnote">{error}</Text></div> : null}
-            {loading ? <div className="inline-vote-result-loading"><Spinner size={14} /><Text size="callout" tone="secondary">正在读取投票内容…</Text></div> : null}
-            {!loading && showHistory ? (
+            {(live || !showHistory || !snapshot) && <InlineVoteProgress
+              session={session} participants={participants} loading={loading} error={error}
+              result={result ? <ResultOverview session={session} result={result} participants={participants} compact /> :
+                <div className="inline-vote-result-loading">{loading && <Spinner size={14} />}<Text size="caption" tone="secondary">{error || '正在读取投票结果…'}</Text></div>}
+            />}
+            {snapshot && showHistory ? (
               <div className="inline-vote-expanded-history">
                 <VotingHistory session={session} participants={participants} />
                 {result ? (
@@ -710,7 +673,6 @@ export function InlineVotingRow({ initial, group }: { initial: VotingSession; gr
                 ) : null}
               </div>
             ) : null}
-            {!loading && result && !showHistory ? <ResultOverview session={session} result={result} participants={participants} compact /> : null}
           </div>
         ) : null}
         <Sheet open={open} onClose={() => setOpen(false)} width={760} height={780}>

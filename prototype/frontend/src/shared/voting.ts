@@ -18,8 +18,8 @@ export type VotingPhase = typeof VOTING_PHASES[number]
 export type VotingStatus = 'running' | 'awaiting_human' | 'complete'
 
 export const VOTING_PHASE_LABELS: Record<VotingPhase, string> = {
-  submission: '提交',
-  abstention_1: '第一次弃权',
+  submission: '提交结论',
+  abstention_1: '首轮表态',
   ballot_1: '第一轮投票',
   challenge: '质疑',
   challenge_review: '质疑审核',
@@ -27,7 +27,7 @@ export const VOTING_PHASE_LABELS: Record<VotingPhase, string> = {
   reply_review: '回复审核',
   campaign: '竞选',
   campaign_review: '竞选审核',
-  abstention_2: '第二次弃权',
+  abstention_2: '次轮表态',
   ballot_2: '第二轮投票',
   complete: '完成',
 }
@@ -43,7 +43,15 @@ export interface VotingProgress {
   expected: number
 }
 
-/** Per-phase progress that the server can reveal without exposing text or secret ballots. */
+/** Only accepted entries count towards completion. A dispatched request is distinct from a waiting one. */
+export interface VotingActivity {
+  state: 'queued' | 'running' | 'retrying' | 'completed' | 'failed'
+  attempt: number
+  reason: string
+  started_at: string
+  submitted_at: string
+}
+
 export interface VotingStage {
   phase: VotingPhase
   mode: string
@@ -58,6 +66,8 @@ export type VotingRecord = Record<string, unknown>
 
 export interface VotingSession {
   id: string
+  revision: number
+  activity: Record<string, VotingActivity>
   group_id: string
   topic: string
   participants: VotingParticipant[]
@@ -189,8 +199,19 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     : []
   const failures = Object.fromEntries(Object.entries(asRecord(rawStage.failures)).flatMap(([key, value]) =>
     typeof value === 'number' && Number.isFinite(value) && value > 0 ? [[key, value]] : []))
+  const activity = Object.fromEntries(Object.entries(asRecord(raw.activity)).flatMap(([id, value]) => {
+    const row = asRecord(value)
+    const state = row.state
+    if (state !== 'queued' && state !== 'running' && state !== 'retrying' && state !== 'completed' && state !== 'failed') return []
+    return [[id, {
+      state, attempt: fieldNumber(row, 'attempt'), reason: fieldText(row, 'reason'),
+      started_at: fieldText(row, 'started_at'), submitted_at: fieldText(row, 'submitted_at'),
+    } satisfies VotingActivity]]
+  }))
   return {
     id,
+    revision: fieldNumber(raw, 'revision'),
+    activity,
     group_id: fieldText(raw, 'group_id', 'groupId'),
     topic: fieldText(raw, 'topic') || '未命名投票',
     participants,

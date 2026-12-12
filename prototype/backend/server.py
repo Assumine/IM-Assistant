@@ -14,7 +14,6 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from models import Models
-from sandbox import SandboxError, SandboxExecutor
 from security import (
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
@@ -71,6 +70,10 @@ VOTING_ROUTES = (
 
 
 ROUTES = (
+    ("GET", r"/api/sandbox", "sandbox_overview"),
+    ("POST", r"/api/sandbox/files/([\w-]+)", "sandbox_files"),
+    ("GET", r"/api/sandbox/requests/([0-9a-f]{32})", "sandbox_preview"),
+    ("POST", r"/api/sandbox/requests/([0-9a-f]{32})/decision", "sandbox_decide"),
     ("GET", r"/api/module-grants", "module_grant_status"),
     ("GET", r"/api/capabilities", "list_capabilities"),
     ("POST", r"/api/module-grants/(threads|workflows)", "grant_module"),
@@ -128,14 +131,13 @@ ROUTES = (
 
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, port, workspace, frontend, *, host="127.0.0.1", basic_auth=None,
-                 allowed_hosts=(), allowed_origins=(), allow_cloudflare_quick_tunnel=False, sandbox_executor=None):
+                 allowed_hosts=(), allowed_origins=(), allow_cloudflare_quick_tunnel=False):
         self.workspace = workspace
         self.frontend = frontend
         self.basic_auth = basic_auth
         self.allowed_hosts = allowed_hosts
         self.allowed_origins = allowed_origins
         self.allow_cloudflare_quick_tunnel = allow_cloudflare_quick_tunnel
-        self.sandbox_executor = sandbox_executor
         super().__init__((host, port), LocalRequest)
         self.access_policy = AccessPolicy(
             self.server_port,
@@ -203,16 +205,6 @@ class LocalRequest(BaseHTTPRequestHandler):
                     return
                 raise ApiError("需要登录", 401)
 
-            if self.command == "POST" and path == "/api/sandbox/exec":
-                if self.server.sandbox_executor is None:
-                    raise ApiError("服务端沙盒尚未启用", 503)
-                try:
-                    result = self.server.sandbox_executor.execute(self.read_payload())
-                except SandboxError as error:
-                    raise ApiError(str(error), error.status) from error
-                self.json_response(result)
-                return
-
             if self.command == "GET":
                 if path == "/api/state":
                     snapshot = self.server.workspace.snapshot
@@ -241,7 +233,15 @@ class LocalRequest(BaseHTTPRequestHandler):
                     arguments = match.groups()
                     if method == "POST":
                         arguments = (*arguments, self.read_payload())
-                    self.json_response(getattr(self.server.workspace.voting, action)(*arguments))
+                    elif action == "get" and url.query:
+                        cursor = re.fullmatch(r"after=([0-9]{1,12})", url.query)
+                        if not cursor:
+                            raise ApiError("需要有效的投票进度版本")
+                        arguments = (*arguments, int(cursor[1]))
+                    result = getattr(self.server.workspace.voting, action)(*arguments)
+                    if action == "get" and url.query and not self.is_authenticated():
+                        raise ApiError("需要登录", 401)
+                    self.json_response(result)
                     return
 
             for method, pattern, action in ROUTES:
@@ -250,6 +250,7 @@ class LocalRequest(BaseHTTPRequestHandler):
                     function = getattr(self.server.workspace, action)
                     arguments = match.groups()
                     if action not in {
+                        "sandbox_overview", "sandbox_preview",
                         "promote", "direct", "delete_group", "delete_bot", "delete_workflow", "delete_thread",
                         "module_grant_status", "list_capabilities", "list_workflows", "get_workflow", "list_threads", "get_thread",
                         "list_models", "delete_model", "test_model",
@@ -505,8 +506,6 @@ def main():
     parser.add_argument("--auth-file", type=Path, default=None)
     parser.add_argument("--allowed-host", action="append", default=[])
     parser.add_argument("--allowed-origin", action="append", default=[])
-    parser.add_argument("--sandbox-root", type=Path, default=None)
-    parser.add_argument("--sandbox-shell", type=Path, default=None)
     parser.add_argument("--allow-cloudflare-quick-tunnel", action="store_true")
     parser.add_argument("--no-browser", action="store_true")
     args = parser.parse_args()
@@ -528,11 +527,7 @@ def main():
 
     models = Models(args.models)
     frontend = args.frontend.resolve() if (args.frontend / "index.html").is_file() else None
-    try:
-        sandbox_executor = SandboxExecutor(args.sandbox_root or local_data / "sandbox", shell=args.sandbox_shell)
-    except SandboxError as error:
-        parser.exit(1, f"服务端沙盒初始化失败：{error}\n")
-    workspace = Workspace(args.database, models, sandbox_executor=sandbox_executor)
+    workspace = Workspace(args.database, models)
     try:
         server = LocalServer(
             args.port,
@@ -543,16 +538,17 @@ def main():
             allowed_hosts=allowed_hosts,
             allowed_origins=allowed_origins,
             allow_cloudflare_quick_tunnel=allow_quick_tunnel,
-            sandbox_executor=sandbox_executor,
         )
     except OSError as error:
         parser.exit(1, f"无法监听 {args.host}:{args.port}：{error.strerror or error}\n")
     with server:
         address = f"http://{args.host}:{server.server_port}/"
         print(f"Codync 交互原型已启动 {address}", flush=True)
-        print("模型、Threads、工作流与服务端沙盒已启用。关闭此窗口可结束服务。", flush=True)
+        print("模型、Threads、工作流与 Bot 文件沙盒已启用。关闭此窗口可结束服务。", flush=True)
         if frontend and not args.no_browser:
             webbrowser.open(address)
+        workspace.research.recover()
+        workspace.sandbox_flow.recover()
         workspace.voting.start()
         try:
             server.serve_forever()

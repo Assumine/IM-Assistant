@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { normalizeVotingPermissions, normalizeVotingSession } from './voting.ts'
+import { actorProgress, ballotFor, stageSummary, stageTitle, voteStage } from './vote-activity.ts'
+import { normalizeVotingPermissions, normalizeVotingSession, VOTING_PHASES } from './voting.ts'
 
 const base = {
   id: 'vote-1', group_id: 'group:room', topic: 'Bot vote', participants: [], phase: 'complete',
@@ -39,4 +40,88 @@ test('group voting permissions normalize grants and requests independently', () 
   assert.deepEqual(permissions.requests.map((row) => [row.id, row.bot_id, row.status, row.bot_ids]), [
     ['request-1', 'deepseek', 'pending', ['deepseek', 'kimi']],
   ])
+})
+
+test('the chat uses stable phase positions across declarations, ballots, review and decisions', () => {
+  assert.deepEqual(VOTING_PHASES.map(voteStage), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5])
+  const snapshot = normalizeVotingSession({
+    ...base, phase: 'abstention_1', status: 'running',
+    rounds: { 1: { declarations: { a: true, b: false, c: null } } },
+  })!
+  assert.equal(stageSummary(snapshot), '1 位参与 · 1 位弃权')
+  snapshot.phase = 'challenge_review'
+  snapshot.reports = [{ id: 'r', phase: 'challenge', reporter_id: 'a', accused_id: 'b', clause_text: '举报原因' }]
+  assert.equal(stageSummary(snapshot), '本阶段收到 1 条举报')
+  snapshot.stage.report_id = 'r'
+  snapshot.participants = [{ id: 'a', name: '甲', model_id: 'm1' }, { id: 'b', name: '乙', model_id: 'm2' }]
+  assert.equal(stageSummary(snapshot), '甲 举报 乙 · 举报原因')
+  assert.equal(stageSummary(normalizeVotingSession({
+    ...base, rounds: { 1: { actual_voter_count: 4 }, 2: { actual_voter_count: 3 } },
+  })!), '首轮 4 人投票 · 次轮 3 人投票')
+})
+
+test('only dispatched actions animate and accepted text is visible before the phase closes', () => {
+  const session = normalizeVotingSession({
+    ...base, revision: 13, status: 'running', phase: 'submission',
+    stage: { actors: ['a', 'b', 'c', 'd'], completed: ['b'], failures: { c: 1 } },
+    activity: {
+      a: { state: 'running', attempt: 1 }, b: { state: 'completed' },
+      c: { state: 'retrying', attempt: 2, reason: '格式有误' }, d: { state: 'queued' },
+      unused: { state: 'unknown' },
+    },
+    items: [{ author_id: 'b', id: 'x', text: '首条建议' }, { author_id: 'b', id: 'y', text: '第二条建议' }],
+  })!
+  assert.equal(session.revision, 13)
+  assert.equal(session.activity.unused, undefined)
+  assert.equal(actorProgress(session, 'a').motion, 'write')
+  assert.deepEqual(actorProgress(session, 'b').lines, ['首条建议', '第二条建议'])
+  assert.equal(actorProgress(session, 'b').motion, '')
+  assert.equal(actorProgress(session, 'c').motion, 'retry')
+  assert.equal(actorProgress(session, 'c').summary, '格式有误')
+  assert.equal(actorProgress(session, 'd').motion, '')
+  assert.equal(actorProgress(session, 'd').label, '排队中')
+  session.stage.failures.c = 2
+  assert.equal(actorProgress(session, 'c').label, '提交失败')
+  assert.equal(actorProgress(session, 'c').motion, '')
+})
+
+test('the ballot ledger distinguishes submitted preferences from the final counted subset', () => {
+  const session = normalizeVotingSession({
+    ...base, status: 'running', phase: 'ballot_1',
+    stage: { actors: ['a', 'b'], completed: ['a'] },
+    items: [{ id: 'x', text: '一' }, { id: 'y', text: '二' }, { id: 'z', text: '三' }],
+    rounds: { 1: { declarations: { a: true, b: true, c: false, d: null },
+      submitted_ballots: { a: { self_vote: 'x', external_votes: ['y', 'z'] } } } },
+  })!
+  assert.deepEqual(actorProgress(session, 'a').lines, ['自投 #1 一', '支持 #2 二', '支持 #3 三'])
+  assert.equal(ballotFor(session, '1', 'b'), null)
+  assert.equal(actorProgress(session, 'c').label, '本轮弃权')
+  assert.equal(actorProgress(session, 'd').label, '未表态')
+  Object.assign(session.rounds['1'], {
+    actual_voter_count: 2, ballots: { a: { self_vote: 'x', external_votes: ['y'] } },
+  })
+  const settled = ballotFor(session, '1', 'a')!
+  assert.deepEqual(settled.lines, ['自投 #1 一', '支持 #2 二', '未计入 #3 三'])
+  assert.deepEqual(settled.dropped, ['z'])
+  assert.equal(ballotFor(session, '2', 'a'), null)
+})
+
+test('report voting shows each actual position and pauses for a human without animating the accused', () => {
+  const session = normalizeVotingSession({
+    ...base, status: 'running', phase: 'challenge_review', mode: 'report_votes',
+    stage: { actors: ['a', 'b', 'c'], completed: ['a', 'b'], report_id: 'r' },
+    reports: [{ id: 'r', accused_id: 'd', votes: { a: true, b: false } }],
+    activity: { c: { state: 'running' } },
+  })!
+  assert.equal(actorProgress(session, 'a').label, '同意举报')
+  assert.equal(actorProgress(session, 'b').label, '反对举报')
+  assert.equal(actorProgress(session, 'c').motion, 'review')
+  assert.equal(actorProgress(session, 'd').label, '回避表决')
+  assert.equal(actorProgress(session, 'd').motion, '')
+  session.status = 'awaiting_human'
+  session.stage.completed = ['a', 'b', 'c']
+  session.reports[0].votes = { a: true, b: true, c: true }
+  assert.equal(stageTitle(session), '等待人工裁定')
+  assert.equal(actorProgress(session, 'c').label, '同意举报')
+  assert.equal(actorProgress(session, 'c').motion, '')
 })

@@ -107,8 +107,9 @@ export function DropdownMenu({ items, children, className, style, title, disable
 }
 
 /** Picks one value: the current choice in a pill with a chevron, opening a Codync menu. */
-export function ChoicePicker<T extends string | number>({ selection, options, onChange, fill, fits = false }: {
+export function ChoicePicker<T extends string | number>({ selection, options, onChange, fill, fits = false, disabled }: {
   selection: T
+  disabled?: boolean
   /** `leading`: a picture before the label, in the menu and on the picker (an agent's logo). */
   options: { id: T; label: string; leading?: ReactNode }[]
   onChange: (id: T) => void
@@ -121,6 +122,7 @@ export function ChoicePicker<T extends string | number>({ selection, options, on
   return (
     <DropdownMenu
       title={label}
+      disabled={disabled}
       className={`choice-picker${fill ? '' : ' outlined'}${fits ? ' fits' : ''}`}
       style={{ background: fill }}
       items={() => options.map((o) => ({ title: tr(o.label), leading: o.leading, selected: o.id === selection, action: () => onChange(o.id) }))}

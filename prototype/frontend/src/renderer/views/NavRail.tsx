@@ -1,8 +1,9 @@
-import { createContext } from 'react'
+import { createContext, useSyncExternalStore } from 'react'
 import { Icon } from '../components/Icon'
 import { NotificationDot } from '../components/NotificationDot'
 import type { Dot } from '@shared/dot'
 import { useTr } from '../lib/use-language'
+import { sandboxRequests, subscribeSandboxRequests } from '../lib/sandbox'
 import { UpdateBadge } from './UpdateButton'
 import type { ExtensionFocus } from './marketplace/market-models'
 import './nav-rail.css'
@@ -36,6 +37,7 @@ export const pageIcon = (page: AppPage) => ENTRIES.find((entry) => entry.id === 
  */
 export function NavRail({ page, go, dots, approvals, workflows }: { page: AppPage; go: (page: AppPage) => void; dots: Partial<Record<AppPage, Dot | null>>; approvals: number; workflows: boolean }) {
   const tr = useTr()
+  const pending = useSyncExternalStore(subscribeSandboxRequests, sandboxRequests)
   return (
     <nav className="nav-rail drag">
       {ENTRIES.filter((entry) => entry.id !== 'extensions' && entry.id !== 'usage' && (workflows || entry.id !== 'workflows')).map(({ id, title, icon }) => (
@@ -49,6 +51,7 @@ export function NavRail({ page, go, dots, approvals, workflows }: { page: AppPag
       <UpdateBadge size={32} />
       <button data-page="settings" className={`nav-rail-entry no-drag ${page === 'settings' ? 'selected' : ''}`} title={tr('Settings')} aria-label={tr('Settings')} aria-current={page === 'settings' ? 'page' : undefined} onClick={() => go('settings')}>
         <Icon name="gearshape" size={16} weight="medium" />
+        {pending.length ? <span className="nav-rail-count" title="沙盒待审批">{pending.length}</span> : null}
       </button>
     </nav>
   )

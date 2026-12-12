@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
+import { useVotingIndex } from './useVoting'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, Spinner } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
@@ -98,11 +99,8 @@ export function VotingAccessPanel({ group }: { group: Bot }) {
     }
   }, [group.id, store])
 
-  useEffect(() => {
-    void refresh()
-    const timer = window.setInterval(() => void refresh(), 2500)
-    return () => window.clearInterval(timer)
-  }, [refresh])
+  const index = useVotingIndex()
+  useEffect(() => { void refresh() }, [refresh, index])
 
   const decide = async (request: VotingPermissionRequest, approved: boolean) => {
     if (busyId) return

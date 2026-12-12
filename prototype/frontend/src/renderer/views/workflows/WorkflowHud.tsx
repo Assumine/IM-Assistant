@@ -9,7 +9,8 @@ import { WorkflowTip } from './WorkflowTip'
 import { WorkflowTitleMenu } from './WorkflowTitleMenu'
 import { progressOf, runClock, runWhen, type Graph, type RunSummary, type WorkflowStep, type WorkflowVersion } from './workflow'
 
-export function WorkflowHud({ title, enabled, graph, steps, live, runs, hasMore, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onRunOpen, onOlder, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onShowHistory }: {
+export function WorkflowHud({ title, researchState, enabled, graph, steps, live, runs, hasMore, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onRunOpen, onOlder, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onShowHistory }: {
+  researchState?: string
   title: string
   enabled: boolean
   graph: Graph | null
@@ -51,7 +52,7 @@ export function WorkflowHud({ title, enabled, graph, steps, live, runs, hasMore,
   const tr = useTr()
   const progress = graph ? progressOf(graph, steps) : null
   const history = (): MenuItem[] => [
-    { title: 'Latest results', selected: followLive, action: onLatest },
+    { title: 'Latest results', detail: researchState, selected: followLive, action: onLatest },
     ...runs.map((run) => ({
       title: tr('Run {number}').replaceAll('{number}', String(run.number)),
       verbatim: true,
@@ -90,7 +91,11 @@ export function WorkflowHud({ title, enabled, graph, steps, live, runs, hasMore,
             <IconButton className="workflow-script-button" title="Script" systemTip={false} icon="chevron.left.forwardslash.chevron.right" size={34} iconSize={22} onClick={onScript} />
           </WorkflowTip>
         ) : null}
-        {progress && progress.total > 0 && !previewLabel && (live || (viewing && !followLive)) ? <Text size="caption" tone="secondary" tabular>{progress.done}/{progress.total}</Text> : null}
+        {researchState ? (
+          <Text className="workflow-hud-label" size="caption" tone="secondary" tabular truncate title={researchState}>{researchState}</Text>
+        ) : progress && progress.total > 0 && !previewLabel && (live || (viewing && !followLive)) ? (
+          <Text size="caption" tone="secondary" tabular>{progress.done}/{progress.total}</Text>
+        ) : null}
         <HStack grow />
         {viewing && !followLive ? (
           <span className="workflow-viewing">
@@ -113,7 +118,8 @@ export function WorkflowHud({ title, enabled, graph, steps, live, runs, hasMore,
         ) : null}
         <AnchoredMenu open={historyOpen} onClose={() => setHistoryOpen(false)} anchor={historyButton} items={history} />        {title && !previewLabel ? (
           <WorkflowTip label={live ? 'Stop' : 'Run workflow'} below>
-            <Button className="workflow-run-now" label={live ? 'Stop' : 'Run workflow'} onClick={live ? onStop : onRun}>
+            <Button className="workflow-run-now" label={live ? 'Stop' : 'Run workflow'} onClick={live ? onStop : onRun}
+              disabled={!live && !!researchState && !enabled}>
               {live ? tr('Stop') : <><Icon name="play.fill" size={12} /><span className="workflow-hud-label">{tr('Run workflow')}</span></>}
             </Button>
           </WorkflowTip>
