@@ -83,6 +83,10 @@ export interface VotingSession {
   source_message_id: string | null
   /** The Bot that started this group vote; null for a user-started vote. */
   initiator_bot_id: string | null
+  /** How many conclusions have been submitted so far. */
+  submitted_item_count: number
+  /** Items removed by a human violation decision, with `report_id` back to the report. */
+  exits: VotingRecord[]
 }
 
 export const asRecord = (value: unknown): VotingRecord =>
@@ -224,6 +228,8 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     ...(typeof raw.created_at === 'string' ? { created_at: raw.created_at } : {}),
     source_message_id: fieldText(raw, 'source_message_id', 'sourceMessageId') || null,
     initiator_bot_id: fieldText(raw, 'initiator_bot_id', 'initiatorBotId') || null,
+    submitted_item_count: fieldNumber(raw, 'submitted_item_count'),
+    exits: asRows(raw.exits),
   }
 }
 

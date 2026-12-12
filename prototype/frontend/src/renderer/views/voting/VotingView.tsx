@@ -291,7 +291,7 @@ function CreateVoting({ members, busy, onCreate }: { members: Bot[]; busy: boole
         <span className="voting-create-kicker">NEW SESSION</span>
         <Text as="h3" size="title2" weight="semibold">让四个模型独立审议同一个议题</Text>
         <Text tone="secondary">服务端依次完成提交、弃权、投票、质疑、回复、竞选和第二轮投票。页面只展示阶段与审计，不代提交模型选票。</Text>
-        <Text size="footnote" tone="tertiary">每位模型默认整理 2–3 条结论，最多 5 条，也可留空；每条不超过 100 字。Bot 在消息中发起投票时，首次使用会先请求当前群的授权。</Text>
+        <Text size="footnote" tone="tertiary">每位模型默认整理 2–3 条结论，最多 5 条，也可留空；每条不超过 50 字。Bot 在消息中发起投票时，首次使用会先请求当前群的授权。</Text>
       </div>
       <label className="voting-field">
         <span>议题</span>
@@ -363,7 +363,7 @@ function SessionParticipants({ session }: { session: VotingSession }) {
   return (
     <div className="voting-participants">
       {session.participants.map((participant) => {
-        const member = [...store.bots.values()].find((bot) => bot.id.endsWith(participant.id))
+        const member = store.bots.get(participant.id) ?? store.bots.get(`direct:${participant.id}`)
         return (
           <span key={participant.id} className="voting-participant-chip">
             {member ? <BotAvatar bot={member} size={20} animated={false} /> : <span className="voting-participant-placeholder" />}
@@ -437,6 +437,7 @@ function Items({ session }: { session: VotingSession }) {
                 <Text size="footnote" tone="tertiary">槽位 {slot}</Text>
                 <span className="voting-spacer" />
                 {fieldNumber(item, 'locked_round') ? <Text size="footnote" tone="secondary">第 {fieldNumber(item, 'locked_round')} 轮锁定</Text> : null}
+                {itemExitLabel(session, fieldText(item, 'id')) ? <Text size="footnote" tone="danger">{itemExitLabel(session, fieldText(item, 'id'))}</Text> : null}
                 <span className={`voting-state ${state}`}>{statusLabel(state)}</span>
               </HStack>
               <Text size="callout" lines={8}>{fieldText(item, 'text', 'content', 'summary', 'proposal') || '服务端暂未公开条目正文。'}</Text>
@@ -510,27 +511,60 @@ function CollectionRow({ row, session }: { row: VotingRecord; session: VotingSes
   )
 }
 
+function abstentionLabel(reason: string) {
+  return reason === 'declared' ? '声明弃权' : reason === 'no_ballot' ? '漏交选票' : '未声明'
+}
+
 function Ballots({ session, roundKey, title }: { session: VotingSession; roundKey: string; title: string }) {
   const round = session.rounds[roundKey] ?? {}
-  const ballots = asRecord(round.ballots)
+  const opened = Object.prototype.hasOwnProperty.call(round, 'actual_voter_count')
+  const people = fieldNumber(round, 'actual_voter_count')
   const counts = asRecord(round.counts)
-  const entries = Object.entries(ballots)
-  if (!entries.length) {
-    const submitted = session.phase === `ballot_${roundKey}` ? session.progress.submitted : 0
-    return <section className="voting-collection"><SectionTitle icon="checkmark.seal" title={title} count={0} /><div className="voting-private-count"><Icon name="lock" size={12} color="var(--tertiary)" /><span>已提交</span><Text size="caption" weight="semibold" tabular>{submitted}</Text><span>开票后公开</span></div></section>
+  const abstentions = asRecord(round.abstentions)
+  const rows = session.items
+    .map((item) => ({ id: fieldText(item, 'id'), record: asRecord(counts[fieldText(item, 'id')]) }))
+    .filter((row) => row.id && Object.keys(row.record).length > 0)
+  if (!opened) {
+    const phase = `ballot_${roundKey}` as VotingPhase
+    const submitted = session.phase === phase || phaseIndex(session.phase) > phaseIndex(phase) ? session.progress.submitted : 0
+    return (
+      <section className="voting-collection">
+        <SectionTitle icon="checkmark.seal" title={title} count={0} />
+        <div className="voting-private-count"><Icon name="lock" size={12} color="var(--tertiary)" /><span>已提交</span><Text size="caption" weight="semibold" tabular>{submitted}/{session.progress.expected}</Text><span>开票后公开</span></div>
+      </section>
+    )
   }
   return (
     <section className="voting-collection">
-      <SectionTitle icon="checkmark.seal" title={title} count={entries.length} />
-      <Text size="footnote" tone="tertiary">实际投票 {fieldNumber(round, 'actual_voter_count')} 人</Text>
-      {entries.map(([participantId, ballot]) => {
-        const participant = session.participants.find((item) => item.id === participantId)
-        const record = asRecord(ballot)
-        const selfVote = fieldText(record, 'self_vote')
-        const external = Array.isArray(record.external_votes) ? record.external_votes.filter((id: unknown): id is string => typeof id === 'string') : []
-        return <div key={participantId} className="voting-ballot"><HStack gap={6}><Text size="footnote" weight="semibold">{participant?.name || '模型'}</Text><span className="voting-spacer" /><Text size="footnote" tone="tertiary">自投 {selfVote ? itemText(session, selfVote) : '—'}</Text></HStack>{external.length ? <Text size="footnote" tone="secondary">外投：{external.map((id) => itemText(session, id)).join(' · ')}</Text> : null}</div>
-      })}
-      {Object.keys(counts).length ? <details className="voting-audit-details"><summary>本轮计数</summary><pre>{pretty(counts)}</pre></details> : null}
+      <SectionTitle icon="checkmark.seal" title={title} count={rows.length} />
+      <Text size="footnote" tone="tertiary">实际投票 {people} 人</Text>
+      {rows.length ? (
+        <div className="voting-counts">
+          {rows.map(({ id, record }) => {
+            const total = fieldNumber(record, 'total')
+            const external = fieldNumber(record, 'external')
+            const self = record.self === true
+            const consensus = record.consensus === true
+            const common = record.common_priority === true
+            return (
+              <div key={id} className="voting-count-row">
+                <Text size="footnote" tone="text" truncate className="voting-count-copy">{itemText(session, id)}</Text>
+                <Text size="footnote" tone="tertiary" tabular>自投 {self ? '是' : '否'} · 外 {external} · 总 {total}</Text>
+                {consensus ? <span className="voting-count-badge consensus">共识</span> : common ? <span className="voting-count-badge common">共同优先</span> : null}
+              </div>
+            )
+          })}
+        </div>
+      ) : <Text size="footnote" tone="tertiary">本轮没有条目计票。</Text>}
+      {Object.keys(abstentions).length ? (
+        <div className="voting-abstentions">
+          {Object.entries(abstentions).map(([participantId, reason]) => {
+            const participant = session.participants.find((item) => item.id === participantId)
+            const label = abstentionLabel(String(reason))
+            return <span key={participantId} className={`voting-abstention ${String(reason)}`}>{participant?.name || participantId} · {label}</span>
+          })}
+        </div>
+      ) : null}
     </section>
   )
 }
@@ -622,7 +656,24 @@ function Result({ session }: { session: VotingSession }) {
       <ResultIds label="共识" ids={result.consensus} session={session} />
       <ResultIds label="共同优先项" ids={result.common_priority} session={session} />
       <ResultIds label="兜底方案" ids={result.fallback} session={session} />
-      {Array.isArray(result.fallback_ranking) && result.fallback_ranking.length ? <details className="voting-audit-details"><summary>兜底排序</summary><pre>{pretty(result.fallback_ranking)}</pre></details> : null}
+      {Array.isArray(result.fallback_ranking) && result.fallback_ranking.length ? (
+        <details className="voting-audit-details">
+          <summary>兜底排序</summary>
+          <div className="voting-fallback-ranking">
+            {result.fallback_ranking.map((row, index) => {
+              const record = asRecord(row)
+              const itemId = fieldText(record, 'item_id')
+              return (
+                <div key={itemId || String(index)} className={`voting-fallback-row${record.selected === true ? ' selected' : ''}`}>
+                  <Text size="footnote" tone="text" truncate grow>{itemText(session, itemId)}</Text>
+                  <Text size="footnote" tone="tertiary" tabular>二轮总 {fieldNumber(record, 'round_2_total')} · 二轮外 {fieldNumber(record, 'round_2_external')} · 首轮外 {fieldNumber(record, 'round_1_external')}</Text>
+                  <Text size="footnote" tone={record.eligible === true ? 'secondary' : 'tertiary'}>{record.eligible === true ? (record.selected === true ? '已入选' : '可入选') : '未达标'}</Text>
+                </div>
+              )
+            })}
+          </div>
+        </details>
+      ) : null}
       {typeof result.random_seed === 'string' ? <Text size="footnote" tone="tertiary" tabular>随机种子 {result.random_seed}</Text> : null}
     </section>
   )
@@ -688,12 +739,17 @@ function itemText(session: VotingSession, itemId: string): string {
 }
 
 function statusLabel(value: string) {
-  return ({ active: '有效', locked: '锁定' } as Record<string, string>)[value] || value
+  return ({ active: '有效', locked: '锁定', removed: '已清退', withdrawn: '已撤回' } as Record<string, string>)[value] || value
+}
+
+function itemExitLabel(session: VotingSession, itemId: string) {
+  const exit = session.exits.find((row) => fieldText(row, 'item_id') === itemId)
+  return exit ? `人工清退 · 举报 ${fieldText(exit, 'report_id').slice(0, 8)}` : ''
 }
 
 function phaseDescription(phase: VotingPhase) {
   return ({
-    submission: '各 Bot 独立提交结论，默认 2–3 条，最多 5 条且可留空；每条不超过 100 字。',
+    submission: '各 Bot 独立提交结论，默认 2–3 条，最多 5 条且可留空；每条不超过 50 字。',
     abstention_1: '模型可选择弃权；弃权声明会逐个公开。',
     ballot_1: '模型基于全部合法提交进行第一轮独立投票。',
     challenge: '模型可对候选条目提出质疑，截止前只显示数量。',

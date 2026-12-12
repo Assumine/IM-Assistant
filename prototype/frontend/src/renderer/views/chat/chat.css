@@ -445,7 +445,8 @@
   width: max-content;
   max-width: min(420px, calc(100vw - 16px));
   max-height: 248px;
-  overflow-y: auto;
+  overflow-y: hidden;
+  overscroll-behavior-y: contain;
   padding: 2px 0;
   background: transparent;
   box-shadow: none;
