@@ -12,7 +12,7 @@ interface Device {
   id: string
   name: string
   online: boolean
-  capability: 'read' | 'write' | 'sandbox'
+  capability: 'read' | 'write' | 'sandbox' | 'execute'
 }
 
 interface ModelSummary {
@@ -49,11 +49,12 @@ const CAPABILITY = {
   read: '只读',
   write: '可写',
   sandbox: '沙盒',
+  execute: '可执行',
 } as const
 
 const TOOL_CAPABILITIES = {
   'threads.manage': 'Threads',
-  'workflows.manage': '工作流',
+  'workflows.manage': '工作流管理',
   'research.manage': '自主研究',
   'sandbox.exec': '独立文件沙盒',
   'bots.manage': '管理 Bot',
@@ -72,10 +73,13 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   const [confirmClear, setConfirmClear] = useState(false)
   const [modelId, setModelId] = useState('')
   const [research, setResearch] = useState(false)
+  const [workflowDraft, setWorkflowDraft] = useState<boolean | null>(null)
   const [deviceId, setDeviceId] = useState('')
   const [approval, setApproval] = useState<LocalBot['approval_mode']>('ask')
   const localBot = state?.bots.find((item) => item.id === directId(bot.id)) ?? null
   const active = !!localBot?.model_id && localBot.research_model_id === localBot.model_id
+  const workflowsAllowed = localBot?.capabilities?.includes('workflows.manage') ?? false
+  const workflows = workflowDraft ?? workflowsAllowed
 
   async function hostCall<T>(method: string, body: Record<string, unknown> = {}) {
     const client = await store.ready()
@@ -93,6 +97,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
       if (current) {
         setModelId(current.model_id || '')
         setResearch(!!current.model_id && current.research_model_id === current.model_id)
+        setWorkflowDraft(null)
         setDeviceId(current.device_id || '')
         setApproval(current.approval_mode)
       }
@@ -104,6 +109,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   useEffect(() => {
     let current = true
     setResearch(false)
+    setWorkflowDraft(null)
     setModelId('')
     setDeviceId('')
     setApproval('ask')
@@ -146,15 +152,21 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
     if (!localBot) return
     await run('save-bot', async () => {
       const changeGrant = research !== active || (research && modelId !== localBot.model_id)
+      const changeWorkflows = workflows !== workflowsAllowed
+      const selectedDevice = deviceId || null
       const updated = await hostCall<{ bot: Bot }>('updateBot', {
         id: bot.id,
         ...(modelId && modelId !== localBot.model_id ? { model_id: modelId } : {}),
         ...(changeGrant ? { research_enabled: research } : {}),
-        device_id: deviceId || null,
-        approval_mode: approval,
+        ...(changeWorkflows ? { workflows_enabled: workflows } : {}),
+        ...(selectedDevice !== (localBot.device_id ?? null) ? { device_id: selectedDevice } : {}),
+        ...(approval !== localBot.approval_mode ? { approval_mode: approval } : {}),
       })
-      if (updated.bot.capabilities?.includes('research.manage') !== research) {
+      if (changeGrant && (updated.bot.capabilities?.includes('research.manage') ?? false) !== research) {
         throw new Error('研究授权校验失败，请重新读取 Bot 配置')
+      }
+      if (changeWorkflows && (updated.bot.capabilities?.includes('workflows.manage') ?? false) !== workflows) {
+        throw new Error('工作流管理授权校验失败，请重新读取 Bot 配置')
       }
       setNotice('Bot 配置已保存')
     })
@@ -168,7 +180,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
   const capabilities = localBot.capabilities ?? []
   const researchNote = !modelId ? '请先选择模型。'
     : active && !research ? '保存后将停止正在进行的研究，保留已有记录。'
-    : '允许此模型制定计划、复用或新建工作流，并执行和复核任务。'
+    : '允许此模型制定研究计划、执行任务并复核结果。'
 
   return (
     <>
@@ -189,6 +201,8 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
         </ValueRow>
         <SwitchRow title="自主研究" detail={researchNote} on={research} disabled={!modelId || saving}
           onChange={(on) => { setResearch(on); setNotice(null) }} />
+        <SwitchRow title="工作流管理" detail="允许此 Bot 在对话中创建、修改和运行工作流。" on={workflows} disabled={saving}
+          onChange={(on) => { setWorkflowDraft(on); setNotice(null) }} />
         <ValueRow label="执行设备">
           {state.devices.length ? (
             <HStack as="span" className="workspace-pill-label" shrink>
@@ -211,7 +225,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
         </HStack>
       </CardSection>
 
-      <CardSection title="Bot 能力" fold="bot.capabilities" footer="自主研究仅由用户授权，其他能力可由管理 Bot 分配。">
+      <CardSection title="Bot 能力" fold="bot.capabilities" footer="自主研究仅由用户授权。">
         {capabilities.length ? (
           <HStack gap={6} wrap>
             {capabilities.map((id) => (

@@ -27,6 +27,8 @@ interface LocalBot {
   approval_mode: 'ask' | 'auto' | 'full'
   manage_team?: boolean
   research_model_id?: string | null
+  memoryRev?: number
+  sharedMemory?: boolean
   sandbox_generation?: number
   sandbox_revision?: string
   created_by?: string | null
@@ -75,13 +77,15 @@ interface LocalMessage {
   clientNonce?: string
   reactions?: LocalReaction[]
   attachments?: LocalAttachment[]
+  artifact?: EntryData['artifact']
+  files?: EntryData['files']
 }
 
 interface LocalDevice {
   id: string
   name: string
   online: boolean
-  capability: 'read' | 'write' | 'sandbox'
+  capability: 'read' | 'write' | 'sandbox' | 'execute'
 }
 
 interface LocalModel {
@@ -105,6 +109,8 @@ interface LocalThreadMessage {
   createdAt: string
   clientNonce?: string
   attachments?: LocalAttachment[]
+  artifact?: EntryData['artifact']
+  files?: EntryData['files']
 }
 
 interface LocalTask {
@@ -231,9 +237,11 @@ export class LocalHost {
       if (response.status === 401) window.location.assign('/login?expired=1')
       if (response.status === 403 && payload && typeof payload === 'object' && payload.code === 'module_approval_required') {
         const module = payload.module
-        if (module === 'threads' || module === 'workflows') {
-          const enablingResearch = !!body && typeof body === 'object' && 'research_enabled' in body && body.research_enabled === true
-          if (await waitForModuleGrant(module, enablingResearch ? '自主研究' : '当前操作')) return this.request<T>(path, method, body)
+        const enablingResearch = !!body && typeof body === 'object' && 'research_enabled' in body && body.research_enabled === true
+        const enablingWorkflows = !!body && typeof body === 'object' && 'workflows_enabled' in body && body.workflows_enabled === true
+        if (module === 'workflows' || (module === 'threads' && (!enablingWorkflows || enablingResearch))) {
+          const origin = module === 'workflows' && enablingWorkflows ? '工作流管理' : enablingResearch ? '自主研究' : '当前操作'
+          if (await waitForModuleGrant(module, origin)) return this.request<T>(path, method, body, signal)
         }
       }
       throw new LocalApiError(response.status, message, payload && typeof payload === 'object' && typeof payload.code === 'string' ? payload.code : null)
@@ -341,6 +349,8 @@ export class LocalHost {
         ...(target && message.reply_to ? { replyTo: { id: message.reply_to, author: authorName(target), text: target.text } } : {}),
         ...(message.reactions?.length ? { reactions: message.reactions.filter((reaction) => reaction.reacted).map((reaction) => reaction.emoji) } : {}),
         ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+        ...(message.artifact ? { artifact: message.artifact } : {}),
+        ...(message.files?.length ? { files: message.files } : {}),
       }
       return {
         id: message.id,
@@ -524,13 +534,13 @@ export class LocalHost {
       offeredToNetwork: false,
       reachableByAssistants: false,
       createdBy: bot.created_by ?? null,
-      sharedMemory: true,
+      sharedMemory: bot.sharedMemory ?? true,
       harnessMemory: null,
       harnessMemoryShared: false,
       compaction: 'off',
       compactionTokens: null,
       agentCompactSize: null,
-      memoryRev: 0,
+      memoryRev: bot.memoryRev ?? 0,
       autoName: false,
       createdAt: 0,
       rev: this.stamp(),
@@ -605,16 +615,21 @@ export class LocalHost {
 
   private threadMessageEntry(taskId: string, botId: string | null, message: LocalThreadMessage, index = 0): Entry {
     const author = botId ? this.directChatId(botId) : undefined
+    const data: EntryData = message.role === 'user'
+      ? { text: message.text, status: 'sent', ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}) }
+      : message.role === 'assistant'
+        ? { text: message.text, final: true, author, researchRunId: message.researchRunId }
+        : { text: message.text, style: message.sandboxEvent ? 'info' : 'error', sandboxRequest: message.sandboxRequest }
     return {
       id: message.id,
       botId: taskId,
       kind: message.role === 'user' ? 'user' : message.role === 'assistant' ? 'agent' : 'notice',
-      data: message.role === 'user'
-        ? { text: message.text, status: 'sent', ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
-        : message.role === 'assistant'
-          ? { text: message.text, final: true, author, researchRunId: message.researchRunId, ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
-          : { text: message.text, style: message.sandboxEvent ? 'info' : 'error', sandboxRequest: message.sandboxRequest,
-              ...(message.attachments?.length ? { attachments: message.attachments } : {}) },
+      data: {
+        ...data,
+        ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+        ...(message.artifact ? { artifact: message.artifact } : {}),
+        ...(message.files?.length ? { files: message.files } : {}),
+      },
       seq: index + 1,
       rev: this.stamp(),
       turn: 1,
@@ -787,6 +802,18 @@ export class LocalHost {
     switch (method) {
       case 'hello':
         return this.hello()
+      case 'memory':
+      case 'memoryFile':
+      case 'library':
+      case 'readArtifact':
+      case 'renameArtifact':
+      case 'readFile':
+      case 'botTerminal':
+      case 'botTerminalClose':
+      case 'termInput':
+      case 'termResize':
+      case 'termClose':
+        return this.request(`/details/${method}`, 'POST', b)
       case 'history': {
         const botId = str('botId')
         const conversation = this.conversationForChat(state, botId)
@@ -1105,6 +1132,8 @@ export class LocalHost {
           ...('device_id' in b ? { device_id: b.device_id || null } : {}),
           ...(typeof b.approval_mode === 'string' ? { approval_mode: b.approval_mode } : {}),
           ...(typeof b.research_enabled === 'boolean' ? { research_enabled: b.research_enabled } : {}),
+          ...(typeof b.workflows_enabled === 'boolean' ? { workflows_enabled: b.workflows_enabled } : {}),
+          ...(typeof b.sharedMemory === 'boolean' ? { shared_memory: b.sharedMemory } : {}),
           ...(typeof b.manageTeam === 'boolean' ? { manage_team: b.manageTeam } : {}),
         })
         const next = await this.refreshState()

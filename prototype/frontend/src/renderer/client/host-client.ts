@@ -77,7 +77,7 @@ export class LoopbackTransport implements HostTransport {
 
   stream(path: string, onData: (line: string) => void, onEnd: (error: HostError | null) => void) {
     return window.codync.host.stream(`${this.baseURL}${path}`, this.token, onData, (error) =>
-      onEnd(error ? new HostError(error.status, error.message) : null),
+      onEnd(error ? new HostError(error.status, error.message, error.presence, error.code) : null),
     )
   }
 }

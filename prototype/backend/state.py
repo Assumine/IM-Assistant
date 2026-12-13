@@ -10,9 +10,12 @@ from threading import Lock, Thread
 from time import monotonic, sleep
 from uuid import uuid4
 
+import bot_memory
+import chat_library
 import sandbox_review
+from device_terminal import DeviceTerminals
 from api_fields import ApiError, boolean, find, now, text_field
-from models import ModelError, ModelInterrupted, ToolExecutor
+from models import ChatTurn, ModelError, ModelInterrupted, ToolExecutor
 from research import Research, ResearchHandoff, RESEARCH_TOOLS, RESEARCH_INSTRUCTIONS, research_allowed
 from sandbox import READ_ONLY_TOOL, SANDBOX_TOOL, Sandbox, access as sandbox_access
 from sandbox_flow import SandboxFlow, SandboxHandoff, Source
@@ -56,7 +59,17 @@ AGENT_TOOLS = [
     {"type": "function", "function": {"name": "threads_stop", "description": "停止一个仍在执行的 Thread。", "parameters": {"type": "object", "properties": {"thread_id": {"type": "string"}}, "required": ["thread_id"]}}},
     {"type": "function", "function": {"name": "workflows_list", "description": "列出自己的工作流和用户提供的模板。只可修改或删除自己创建的画布。", "parameters": {"type": "object", "properties": {}}}},
     {"type": "function", "function": {"name": "workflows_get", "description": "读取工作流详情。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}}, "required": ["workflow_id"]}}},
-    {"type": "function", "function": {"name": "workflows_create", "description": "创建并保存一个工作流画布。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"title": {"type": "string"}, "graph": {"type": "object"}}, "required": ["title", "graph"]}}},
+    {"type": "function", "function": {
+        "name": "workflows_create", "description": "创建并保存普通工作流，不运行。省略 graph 时创建空白画布。",
+        "parameters": {"type": "object", "properties": {
+            "title": {"type": "string", "maxLength": 160},
+            "graph": {"type": "object", "description": (
+                "包含 nodes、edges、strokes 三个数组。节点有 id、kind、at:{x,y}、fields。"
+                "kind 可为 trigger、prompt、agent、condition、approval、output。"
+                "agent 的 fields 包含本人的 botId 和 task。连线有 id、from、to、type:'text'，条件分支用 branch:'yes' 或 'no'。"
+            )},
+        }, "required": ["title"]},
+    }},
     {"type": "function", "function": {"name": "workflows_update", "description": "修改工作流名称、启用状态或画布。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}, "title": {"type": "string"}, "enabled": {"type": "boolean"}, "graph": {"type": "object"}, "base_revision": {"type": "integer"}}, "required": ["workflow_id"]}}},
     {"type": "function", "function": {"name": "workflows_delete", "description": "删除工作流及其运行记录。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}}, "required": ["workflow_id"]}}},
     {"type": "function", "function": {"name": "workflows_run", "description": "运行一个工作流。首次使用需要用户批准。", "parameters": {"type": "object", "properties": {"workflow_id": {"type": "string"}, "request_id": {"type": "string"}}, "required": ["workflow_id"]}}},
@@ -141,11 +154,12 @@ class Workspace:
         self.models = models
         self.sandbox = Sandbox(self, sandbox_reviewer)
         self.sandbox_flow = SandboxFlow(self)
+        self.terminals = DeviceTerminals(self)
         initial = seed() if seed_data is None else seed_data
         self.conversation_locks = {}
         self.locks_guard = Lock()
         self.bot_activity = {}
-        self.cancelled_activity_members = set()
+        self.chat_turns = {}
         self.activity_lock = Lock()
         self.upload_root = database.parent / "uploads"
         self.upload_root.mkdir(parents=True, exist_ok=True)
@@ -170,6 +184,8 @@ class Workspace:
                 )"""
             )
             db.execute("CREATE INDEX IF NOT EXISTS messages_conversation ON messages (conversation_id, sequence)")
+            bot_memory.install(db)
+            chat_library.install(db)
             db.execute("CREATE INDEX IF NOT EXISTS messages_replies ON messages (reply_to, sequence)")
             # Keep one latest revision per message, including tombstones for deletions.
             db.execute("""CREATE TABLE IF NOT EXISTS message_changes (
@@ -203,6 +219,11 @@ class Workspace:
         db = sqlite3.connect(self.database, timeout=5)
         try:
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            # Stop is serialized with writes. A detached model cannot commit new tool actions
+            # after the stop transaction, even if it was waiting for this database lock.
+            turn = ChatTurn.current.get()
+            if write and turn:
+                turn.check()
             yield db
             if write:
                 db.commit()
@@ -254,7 +275,10 @@ class Workspace:
         with self.activity_lock:
             bot_activity = {bot_id: dict(activity) for bot_id, activity in self.bot_activity.items()}
         grants = self._module_grants(data)
+        data["devices"].extend(self.terminals.public(data))
         for bot in data.get("bots", []):
+            bot.setdefault("sharedMemory", True)
+            bot.setdefault("memoryRev", 0)
             bot.setdefault("manage_team", False)
             bot.pop("allow_voting", None)
             bot.setdefault("created_by", None)
@@ -372,10 +396,13 @@ class Workspace:
                 self.require_module_grant(data, "threads")
                 self.require_module_grant(data, "workflows")
             fields["research_model_id"] = model_id if enabled else None
+        if "shared_memory" in payload:
+            fields["sharedMemory"] = boolean(payload["shared_memory"], "使用共享记忆")
+            fields["memoryRev"] = (current or {}).get("memoryRev", 0) + 1
         if "device_id" in payload:
             device_id = payload["device_id"] or None
             if device_id is not None:
-                find(data["devices"], device_id, "执行设备")
+                find(data["devices"] + self.terminals.public(data), device_id, "执行设备")
             fields["device_id"] = device_id
         if "avatar_color" in payload:
             avatar_color = text_field(payload["avatar_color"], "头像颜色", 30)
@@ -395,6 +422,15 @@ class Workspace:
             fields["manage_team"] = boolean(payload["manage_team"], "管理团队权限")
         if "capabilities" in payload:
             fields["capabilities"] = self.validate_capabilities(payload["capabilities"])
+        if "workflows_enabled" in payload:
+            enabled = boolean(payload["workflows_enabled"], "工作流管理")
+            caps = set(fields.get("capabilities", (current or {}).get("capabilities", DEFAULT_BOT_CAPABILITIES)))
+            if enabled:
+                self.require_module_grant(data, "workflows")
+                caps.add("workflows.manage")
+            else:
+                caps.discard("workflows.manage")
+            fields["capabilities"] = sorted(caps)
         if "sandbox_access" in payload:
             mode = payload["sandbox_access"]
             if mode not in ("off", "read", "edit"):
@@ -493,6 +529,10 @@ class Workspace:
             return {"bot": {**bot, "capabilities": sorted(self.effective_capabilities(bot))}}
 
     def manager_create_bot(self, manager_id, payload):
+        if "shared_memory" in payload or str(payload.get("device_id")) in self.terminals.devices():
+            raise ApiError("共享记忆和终端绑定只能由用户设置", 403)
+        if "workflows_enabled" in payload:
+            raise ApiError("管理 Bot 请通过能力列表分配工作流权限", 403)
         if "sandbox_access" in payload or "sandbox_reviewers" in payload:
             raise ApiError("沙盒权限和审核模型只能由用户设置", 403)
         if "research_enabled" in payload:
@@ -509,6 +549,10 @@ class Workspace:
         return {"bot": created}
 
     def manager_update_bot(self, manager_id, payload):
+        if "shared_memory" in payload or str(payload.get("device_id")) in self.terminals.devices():
+            raise ApiError("共享记忆和终端绑定只能由用户设置", 403)
+        if "workflows_enabled" in payload:
+            raise ApiError("管理 Bot 请通过能力列表分配工作流权限", 403)
         if "sandbox_access" in payload or "sandbox_reviewers" in payload:
             raise ApiError("沙盒权限和审核模型只能由用户设置", 403)
         if "research_enabled" in payload:
@@ -570,6 +614,8 @@ class Workspace:
                    "manage_team": False, "created_by": created_by,
                    "capabilities": list(DEFAULT_BOT_CAPABILITIES)}
             bot.update(self.bot_fields(data, payload))
+            if created_by:
+                bot["sharedMemory"] = False
             data["bots"].append(bot)
             if group:
                 group["member_ids"].append(bot["id"])
@@ -587,15 +633,21 @@ class Workspace:
                         "sandbox.exec" not in self.effective_capabilities(manager)
                         or sandbox_access(manager) == "read" and sandbox_access(bot) == "edit"):
                     raise ApiError("不能授予超出自身权限的沙盒访问", 403)
-                if (any(key in payload and payload[key] != bot.get(key) for key in ("model_id", "instructions"))
-                        and self.sandbox.has_private_data(db, bot_id)):
-                    raise ApiError("更换已有私有文件的 Bot 模型或指令需要用户操作", 403)
+                if any(key in payload and payload[key] != bot.get(key) for key in ("model_id", "instructions")):
+                    if self.sandbox.has_private_data(db, bot_id):
+                        raise ApiError("更换已有私有文件的 Bot 模型或指令需要用户操作", 403)
+                    if db.execute("SELECT 1 FROM memory_notes WHERE owner IN (?,?) LIMIT 1",
+                                  (bot_id, "" if bot.get("sharedMemory", True) else bot_id)).fetchone():
+                        raise ApiError("更换已有记忆的 Bot 模型或指令需要用户操作", 403)
             previous_model = bot.get("model_id")
             previous_review = sandbox_review.assigned(bot)
             previous_prompt = bot.get("instructions")
             previous_access = sandbox_access(bot)
             previous_grant = "sandbox.exec" in self.effective_capabilities(bot)
+            previous_device = bot.get("device_id")
             bot.update(self.bot_fields(data, payload, bot))
+            if bot.get("device_id") != previous_device:
+                self.terminals.revoke(bot_id)
             if (previous_model != bot.get("model_id") or previous_access != sandbox_access(bot)
                     or previous_review != sandbox_review.assigned(bot) or previous_prompt != bot.get("instructions")
                     or previous_grant != ("sandbox.exec" in self.effective_capabilities(bot))):
@@ -648,6 +700,7 @@ class Workspace:
             data.setdefault("botMemoryCursors", {})[bot_id] = cursor
             cleared_at = now()
             bot["memoryClearedAt"] = cleared_at
+            bot_memory.clear(db, bot)
             return {
                 "ok": True,
                 "botId": bot_id,
@@ -656,6 +709,64 @@ class Workspace:
                 "deletedTasks": len(old_tasks),
                 "threadIds": thread_ids,
             }
+
+    def chat_details(self, method, args):
+        with self.state(write=method == "renameArtifact") as (db, data):
+            if method == "readFile":
+                return chat_library.read(db, method, args)
+            target = text_field(args.get("botId"), "会话", 160)
+            if target.startswith("direct:"):
+                bot = find(data["bots"], target[7:], "Bot")
+                if method == "memory":
+                    return bot_memory.view(db, bot)
+                if method == "memoryFile":
+                    return bot_memory.detail(db, bot, args)
+                chat = next((row["id"] for row in data["conversations"]
+                             if row["kind"] == "direct" and row["bot_id"] == bot["id"]), None)
+            elif target.startswith("group:"):
+                chat = find(data["groups"], target[6:], "群聊")["id"]
+            else:
+                raise ApiError("无效会话", 404)
+            if method == "library":
+                return chat_library.listing(db, chat) if chat else {"items": []}
+            if method in ("readArtifact", "renameArtifact"):
+                return chat_library.read(db, method, args, chat)
+            raise ApiError("此会话不支持该功能", 404)
+
+    @staticmethod
+    def chat_features(bot):
+        # An explicit empty set is a tool-free chat (e.g. a research-only Bot).
+        return bot.get("capabilities") != []
+
+    def chat_tool(self, bot, conversation_id, reply_to, method, args):
+        text = None
+        if method in ("publish_artifact", "send_file"):
+            field = "html" if method == "publish_artifact" else "content"
+            if ("path" in args) == (field in args):
+                raise ApiError("请指定沙盒文件或直接提供正文")
+            if "path" in args:
+                text = self.sandbox.execute(bot["id"], {"action": "read", "path": args["path"]},
+                                            actor=bot, source=Source("chat", conversation_id, reply_to, None))["content"]
+            elif isinstance(args[field], str):
+                text = args[field]
+            else:
+                raise ApiError("请提供文本内容")
+        with self.state(write=method in ("edit_memory", "publish_artifact", "send_file")) as (db, data):
+            convo = find(data["conversations"], conversation_id, "会话")
+            current = find(data["bots"], bot["id"], "Bot")
+            source = self.get_message(db, reply_to)
+            if (not self.chat_features(current) or bot["id"] not in self.member_ids(data, convo)
+                    or current["model_id"] != bot["model_id"]
+                    or source["conversation_id"] != conversation_id or source["role"] != "user"
+                    or source["sequence"] <= data.get("botMemoryCursors", {}).get(bot["id"], 0)):
+                raise ApiError("会话或授权已变更", 403)
+            if method in bot_memory.NAMES:
+                if convo["kind"] != "direct":
+                    raise ApiError("只能在当前 Bot 的私聊中操作记忆", 403)
+                return bot_memory.invoke(db, data, current, conversation_id, reply_to, method, args)
+            if method == "list_artifacts":
+                return {"artifacts": chat_library.artifacts(db, conversation_id, bot["id"])}
+            return chat_library.publish(self, db, bot["id"], convo, reply_to, method, args, text)
 
     @staticmethod
     def valid_upload_id(upload_id):
@@ -843,12 +954,19 @@ class Workspace:
             )
 
     def wait_for_module_grant(self, module, origin="Bot", timeout=120):
+        turn = ChatTurn.current.get()
+        if turn:
+            turn.check()
         if self.module_grant_status()["grants"][module].get("granted"):
             return
         self.request_module_grant(module, origin)
         deadline = monotonic() + timeout
         while monotonic() < deadline:
-            sleep(0.4)
+            if turn:
+                if turn.cancelled.wait(0.4):
+                    turn.check()
+            else:
+                sleep(0.4)
             if self.module_grant_status()["grants"][module].get("granted"):
                 return
         raise ApiError(
@@ -1085,6 +1203,11 @@ class Workspace:
         module = "threads" if tool.startswith("threads_") else "workflows" if tool.startswith("workflows_") else None
         if module:
             self.wait_for_module_grant(module, f"Bot「{bot['name']}」")
+            turn = ChatTurn.current.get()
+            if turn:
+                turn.check()
+            with self.state() as (_, data):
+                self.require_capability(find(data["bots"], bot_id, "Bot"), capability)
             self.research.check_generic_tool(bot_id, tool, args)
         if tool in ("workflows_create", "workflows_update") and "graph" in args:
             graph = args["graph"]
@@ -1624,6 +1747,7 @@ class Workspace:
                 if self.sandbox.has_private_data(db, bot_id):
                     raise ApiError("删除含私有文件或待审批操作的 Bot 需要用户操作", 403)
             self.sandbox.remove(db, bot_id)
+            bot_memory.clear(db, find(data["bots"], bot_id, "Bot"))
             self.research.cancel_active(data, bot_id)
             conversations = [conversation for conversation in data["conversations"] if conversation.get("bot_id") == bot_id]
             ids = {conversation["id"] for conversation in conversations}
@@ -1681,11 +1805,17 @@ class Workspace:
 
     def set_bot_activity(self, bot_id, activity_id, conversation_id, state, started_at=None, defer=False):
         with self.activity_lock:
-            if (activity_id, bot_id) in self.cancelled_activity_members:
-                return
+            key = (activity_id, bot_id)
+            turn = self.chat_turns.get(key)
+            if turn is None:
+                if state != "queued" and ChatTurn.current.get() is not None:
+                    return
+                turn = self.chat_turns[key] = ChatTurn(conversation_id)
+            if turn.cancelled.is_set():
+                return turn
             existing = self.bot_activity.get(bot_id)
             if existing and existing.get("id") != activity_id:
-                return
+                return turn
             started = existing.get("startedAt") if existing else None
             if started is None and not defer:
                 started = started_at if started_at is not None else int(datetime.now(timezone.utc).timestamp() * 1000)
@@ -1693,10 +1823,11 @@ class Workspace:
                 "id": activity_id, "conversationId": conversation_id, "state": state,
                 "startedAt": started,
             }
+            return turn
 
     def clear_bot_activity(self, bot_id, activity_id):
         with self.activity_lock:
-            self.cancelled_activity_members.discard((activity_id, bot_id))
+            self.chat_turns.pop((activity_id, bot_id), None)
             current = self.bot_activity.get(bot_id)
             if current and current.get("id") == activity_id:
                 self.bot_activity.pop(bot_id, None)
@@ -1705,7 +1836,8 @@ class Workspace:
         if not activity_id:
             return False
         with self.activity_lock:
-            return (activity_id, bot_id) in self.cancelled_activity_members
+            turn = self.chat_turns.get((activity_id, bot_id))
+            return turn is None or turn.cancelled.is_set()
 
     def stop_conversation(self, conversation_id, payload=None):
         payload = payload or {}
@@ -1718,12 +1850,15 @@ class Workspace:
                 raise ApiError("Bot 不在当前会话中")
             stopped = []
             with self.activity_lock:
-                for bot_id, activity in list(self.bot_activity.items()):
-                    if activity.get("conversationId") != conversation_id or (member_id and bot_id != member_id):
+                for (activity_id, bot_id), turn in self.chat_turns.items():
+                    if turn.conversation_id != conversation_id or (member_id and bot_id != member_id):
                         continue
-                    self.cancelled_activity_members.add((activity["id"], bot_id))
-                    self.bot_activity.pop(bot_id, None)
-                    stopped.append(bot_id)
+                    if not turn.cancelled.is_set():
+                        turn.stop()
+                        if self.bot_activity.get(bot_id, {}).get("id") == activity_id:
+                            self.bot_activity.pop(bot_id, None)
+                        if bot_id not in stopped:
+                            stopped.append(bot_id)
             for turn in self.sandbox_flow.turns(db):
                 if turn.kind != "chat" or turn.target != conversation_id or (member_id and turn.bot != member_id):
                     continue
@@ -1973,8 +2108,11 @@ class Workspace:
         return "\n".join(lines)[:16000]
 
     def respond(self, conversation_id, bot, reply_to, allow_silence=False, activity_id=None, *, can_start_vote=False):
-        def stopped():
-            return self.activity_stopped(activity_id, bot["id"])
+        with self.activity_lock:
+            turn = self.chat_turns.get((activity_id, bot["id"])) if activity_id else ChatTurn(conversation_id)
+        if not turn:
+            return None
+        stopped = turn.cancelled.is_set
         if stopped():
             return None
         with self.state() as (db, data):
@@ -1988,6 +2126,9 @@ class Workspace:
             messages = [self.message_record(row) for row in reversed(rows)]
             names = {item["id"]: item["name"] for item in data["bots"]}
             vote_context = self.voting_context(db, group_id) if group_id else ""
+            current_bot = find(data["bots"], bot["id"], "Bot")
+            chat_features = self.chat_features(current_bot)
+            memory_context = bot_memory.opening(db, current_bot) if chat_features and not group_id else ""
             source = self.get_message(db, reply_to)
             cited = self.linked_message(db, conversation_id, source["reply_to"])
             voting_members = []
@@ -2024,6 +2165,10 @@ class Workspace:
         origin = {"conversationId": conversation_id, "messageId": reply_to} if not allow_silence else None
         research = bool(origin and research_allowed(bot))
         tools = self.tools_for_bot(bot, research=research)
+        if chat_features and not group_id:
+            tools.extend(bot_memory.TOOLS)
+        if chat_features and not allow_silence:
+            tools.extend(chat_library.TOOLS)
         if can_start_vote:
             tools = [*tools, VOTING_START_TOOL]
             voting_instruction = (
@@ -2042,6 +2187,10 @@ class Workspace:
             if activity_id:
                 self.set_bot_activity(bot["id"], activity_id, conversation_id, "processing")
             try:
+                if name in bot_memory.NAMES or name in chat_library.NAMES:
+                    if not chat_features or allow_silence:
+                        raise ApiError("请先点名 Bot", 403)
+                    return self.chat_tool(bot, conversation_id, reply_to, name, arguments)
                 if name == "voting_start":
                     if not can_start_vote:
                         raise ApiError("只能在点名该 Bot 的当前群消息中发起群投票或请求授权", 403)
@@ -2057,12 +2206,10 @@ class Workspace:
                     self.set_bot_activity(bot["id"], activity_id, conversation_id, "responding")
 
         try:
-            content = self.models.respond_with_tools(
-                bot,
-                history,
-                tools,
+            content = turn.run(
+                self.models.respond_with_tools, bot, history, tools,
                 ToolExecutor(execute_tool),
-                instructions_extra=group_context + silence_instruction + vote_context + voting_instruction
+                instructions_extra=memory_context + group_context + silence_instruction + vote_context + voting_instruction
                                    + (RESEARCH_INSTRUCTIONS if research else ""),
                 should_stop=stopped,
             )
@@ -2085,6 +2232,8 @@ class Workspace:
         if stopped():
             return None
         with self.transaction(write=True) as db:
+            if stopped():
+                return None
             return self.append(db, conversation_id, role, content, bot["id"], reply_to, reply_visible=False)
 
     def drop_task(self, task_id, payload=None):

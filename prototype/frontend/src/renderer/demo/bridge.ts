@@ -1,6 +1,8 @@
 import type { AccountState, CallError, CodyncBridge, HostSnapshot, PickedFile, UpdateState } from '@shared/ipc'
 import type { SSHState } from '@shared/ssh'
 import { LocalHost } from './local-host'
+import { streamTerminal } from './terminal-stream'
+import { browserFiles } from '../lib/browser-download'
 
 // `window.codync` for the browser prototype: the React renderer talks to the local Python API through
 // one host adapter. Native-only features stay unavailable and the rest are safe no-ops.
@@ -74,11 +76,13 @@ const bridge: CodyncBridge = {
       try {
         return await hostAt(baseURL).call(method, (body ?? {}) as Record<string, unknown>)
       } catch (e) {
-        throw (e as CallError).status ? e : ({ status: 500, message: String(e) } satisfies CallError)
+        throw (e as CallError).status ? e : ({ status: 500, message: e instanceof Error ? e.message : String(e) } satisfies CallError)
       }
     },
-    stream(url, _token, onData) {
-      const since = Number(new URL(url).searchParams.get('since') ?? 0)
+    stream(url, _token, onData, onEnd) {
+      const path = new URL(url)
+      if (path.pathname.startsWith('/term/')) return streamTerminal(path.pathname, onData, onEnd)
+      const since = Number(path.searchParams.get('since') ?? 0)
       return hostAt(url).subscribe(since, onData)
     },
   },
@@ -143,8 +147,8 @@ const bridge: CodyncBridge = {
     requestAccess: async () => ({ ok: false, error: { status: 503, code: 'demo', message: DEMO_UNAVAILABLE } }),
   },
   updates: { state: async () => updates, onChange: none, check() {}, install() {}, setAutoCheck() {}, setAutoDownload() {} },
-  artifacts: { show: async () => {}, openInBrowser: unavailable },
-  files: { begin: unavailable, write: async () => {}, finish: async () => {}, cancel: async () => {} },
+  artifacts: { sandboxedPreview: true, show: async () => {}, openInBrowser: unavailable },
+  files: browserFiles,
   app: {
     attended: async () => true,
     onAttended: none,

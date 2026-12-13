@@ -6,6 +6,7 @@
 - 工作区的 `threads` 和 `workflows` 授权是前提。客户端保存时会逐项请求缺失的授权。`GET /api/state` 里对应 Bot 的有效能力包含 `research.manage` 才表示授权成功。
 - 研究权限默认关闭，管理 Bot 不可代授。共用模型的其他 Bot 需要分别授权。改显示名称不影响授权。
 - 新 Bot 默认没有通用工作流管理权限。已有的显式 `workflows.manage` 保持独立。研究执行和复核不继承通用工具。用户仍可在画布管理工作流。
+- 在「Bot 配置」中开启「工作流管理」并保存，即可让该 Bot 在普通对话中创建工作流。对应 `PATCH /api/bots/{id}` 的 `{"workflows_enabled":true}`，只要求工作区批准 `workflows`。关闭用 `false`，不改变其他能力或已有画布。该权限还允许修改、删除自己的普通画布及按权限运行工作流。调用 `workflows_create` 只提供 `title` 时会保存空白画布，不自动执行。
 
 ## 提交任务
 

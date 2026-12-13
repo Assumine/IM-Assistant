@@ -307,6 +307,8 @@ export interface CodyncBridge {
   }
   /** Artifacts shown in a frame of their own (`main/artifacts.ts`). */
   artifacts: {
+    /** The web client renders a static, sandboxed preview in place. */
+    sandboxedPreview?: boolean
     /** Makes `codync-artifact://<id>` serve this HTML. */
     show(id: string, html: Uint8Array): Promise<void>
     openInBrowser(id: string, html: Uint8Array): Promise<void>

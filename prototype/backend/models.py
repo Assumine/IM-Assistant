@@ -1,13 +1,17 @@
 import json
 import os
 import re
+import socket
+from concurrent.futures import Future
+from contextlib import suppress
+from contextvars import ContextVar
 from hashlib import sha256
 from ipaddress import ip_address, ip_network
 from pathlib import Path
-from threading import RLock
+from threading import Event, RLock, Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener, urlopen
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener, urlopen
 from uuid import uuid4
 
 
@@ -21,6 +25,83 @@ class ModelToolUnsupportedError(ModelError):
 
 class ModelInterrupted(ModelError):
     pass
+
+
+class ChatTurn:
+    """One cancellation scope per chat message and Bot, including follow-up tool calls."""
+    current = ContextVar("chat_turn", default=None)
+
+    def __init__(self, conversation_id):
+        self.conversation_id = conversation_id
+        self.cancelled = Event()
+        self._done = Event()
+        self._lock = RLock()
+        self._transport = None
+
+    def check(self):
+        if self.cancelled.is_set():
+            raise ModelInterrupted("模型回答已中断")
+
+    def connect(self, create, *args, **kwargs):
+        self.check()
+        sock = create(*args, **kwargs)
+        try:
+            with self._lock:
+                self.check()
+                # Retain a TCP handle across the TLS wrap and urllib's handoff to HTTPResponse.
+                self._transport = sock.dup()
+            return sock
+        except BaseException:
+            sock.close()
+            raise
+
+    def release(self):
+        with self._lock:
+            if self._transport is not None:
+                self._transport.close()
+                self._transport = None
+
+    def stop(self):
+        with self._lock:
+            self.cancelled.set()
+            if self._transport is not None:
+                with suppress(OSError):
+                    self._transport.shutdown(socket.SHUT_RDWR)
+            self._done.set()
+
+    def run(self, fn, *args, **kwargs):
+        # A DNS lookup or TCP connect can still be in progress before a socket exists.
+        # Let the conversation move on immediately. A late connection fails check() before sending.
+        result = Future()
+
+        def worker():
+            self.current.set(self)
+            try:
+                self.check()
+                result.set_result(fn(*args, **kwargs))
+            except BaseException as error:
+                result.set_exception(error)
+            finally:
+                self._done.set()
+
+        Thread(target=worker, name="chat-model", daemon=True).start()
+        self._done.wait()
+        self.check()
+        return result.result()
+
+
+class ChatTransport(HTTPSHandler, HTTPHandler):
+    """Keep urllib's proxy, certificate and redirect policies; track only this turn's socket."""
+    def do_open(self, http_class, req, **kwargs):
+        turn = ChatTurn.current.get()
+
+        def tracked(*args, **options):
+            connection = http_class(*args, **options)
+            create = connection._create_connection
+            connection._create_connection = lambda *a, **kw: turn.connect(create, *a, **kw)
+            return connection
+
+        return super().do_open(tracked, req, **kwargs)
 
 
 class ToolExecutor:
@@ -88,6 +169,10 @@ def is_local_model_host(host):
 
 def open_model_request(request, timeout=None):
     handlers = [NoRedirect()]
+    turn = ChatTurn.current.get()
+    if turn:
+        turn.check()
+        handlers.append(ChatTransport())
     if request.type == "http":
         handlers.append(ProxyHandler({}))
     return build_opener(*handlers).open(request, timeout=timeout)
@@ -316,12 +401,17 @@ class Models:
             with open_model_request(request, timeout=timeout) as response:
                 body = json.loads(response.read(2_000_000))
         except HTTPError as error:
-            detail = error.read(65_536).decode("utf-8", "replace").casefold()
+            with error:
+                detail = error.read(65_536).decode("utf-8", "replace").casefold()
             if tools and error.code in {400, 404, 422} and ("tool" in detail or "function" in detail):
                 raise ModelToolUnsupportedError("模型服务不支持工具调用") from error
             raise ModelError(f"模型服务返回 HTTP {error.code}") from error
         except (URLError, TimeoutError, OSError) as error:
             raise ModelError("模型服务连接中断或未能完成回复") from error
+        finally:
+            turn = ChatTurn.current.get()
+            if turn:
+                turn.release()
         try:
             message = body["choices"][0]["message"]
         except (KeyError, IndexError, TypeError) as error:
@@ -386,10 +476,19 @@ class Models:
             provider = self.providers.get(model_id)
         if provider is None:
             raise ModelError("此模型尚未配置")
+        names = {tool["function"]["name"] for tool in tools or []}
+        workflow_hint = (
+            "已授权工作流管理。用户明确要求创建普通 workflow 时调用 workflows_create，"
+            "仅需空白画布时只传 title，不自动运行。需要本人执行的 agent 节点使用 fields.botId="
+            + json.dumps("direct:" + bot["id"]) + "。"
+            if "workflows_create" in names else
+            "当前没有普通工作流管理权限。如需创建普通 workflow，请提示用户在此 Bot 的配置中开启「工作流管理」并保存。"
+        )
         instructions = (
             "你是运行在 Codync 中的 Bot，可以直接完成对话，也可以在确有需要时调用服务端工具。"
-            "Threads 用于需要持续执行或独立产出的任务，工作流用于可复用自动化；可以先读取、再规划、创建或修改。"
-            "工具结果会回到你这里，不要声称运行过尚未由工具返回的结果。不要向用户重复请求模块批准，服务端会处理首次授权。"
+            "Threads 用于持续执行，工作流用于可复用自动化。以本次提供的工具为准，不用 Thread 代替工作流。"
+            + workflow_hint
+            + "工具结果会回到你这里，不要声称运行过尚未由工具返回的结果。不要向用户重复请求模块批准，服务端会处理首次授权。"
             + (instructions_extra or "") + (bot.get("instructions") or "")
         )
         messages = [{"role": "system", "content": instructions}]

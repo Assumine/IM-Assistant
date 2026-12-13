@@ -140,31 +140,36 @@ export function useHostTerminal(surface: RefObject<HTMLDivElement | null>, key: 
         stopStream = client.transport.stream(
           `/term/${encodeURIComponent(id)}`,
           (line) => {
-            attempt = 0
+            if (cancelled) return
             let raw: { type: string; data?: string; code?: number }
             try {
               raw = JSON.parse(line)
             } catch {
               return
             }
-            if (raw.type === 'output' && raw.data) term.write(fromBase64(raw.data), () => setLatest(lastLine(term)))
-            else if (raw.type === 'exit') {
+            if (raw.type === 'output' && raw.data) {
+              attempt = 0
+              term.write(fromBase64(raw.data), () => { if (!cancelled) setLatest(lastLine(term)) })
+            } else if (raw.type === 'exit') {
               exited = raw.code ?? -1
               setExitCode(exited)
+              resolve('done')
+              stopStream?.()
             }
           },
           (e) => {
             stopStream = null
-            if (e?.status === 404) {
+            if (cancelled || exited !== null) resolve('done')
+            else if (e?.status === 404 || e?.code === 'device_required' || e?.code === 'device_unavailable') {
               setError(e.message)
               resolve('done')
-            } else if (e) {
+            } else {
               attempt += 1
               if (attempt > 5) {
-                setError(e.message)
+                setError(e?.message ?? '终端连接已断开。')
                 resolve('done')
               } else resolve('retry')
-            } else resolve('retry')
+            }
           },
         )
       })

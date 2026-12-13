@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { actorProgress, stageSummary, stageTitle, voteStage, VOTE_STAGES } from '@shared/vote-activity'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, Spinner } from '../../components/Controls'
@@ -29,6 +29,7 @@ const RESULT_GROUPS = [
   { key: 'common_priority', label: '共同优先项', shortLabel: '优先', tone: 'common' },
   { key: 'fallback', label: '兜底方案', shortLabel: '兜底', tone: 'fallback' },
 ] as const
+const COLLAPSED_TOPIC_LIMIT = 50
 
 type ResultOutcome = typeof RESULT_GROUPS[number]
 
@@ -262,17 +263,28 @@ function itemStateLabel(session: VotingSession, itemId: string) {
   return ''
 }
 
-function ItemActivity({ session, itemId, participants, stats, showDiscussion }: { session: VotingSession; itemId: string; participants: Map<string, Bot>; stats: VotingRecord; showDiscussion: boolean }) {
+function ItemActivity({ session, itemId, participants, stats, ballots, showDiscussion }: {
+  session: VotingSession; itemId: string; participants: Map<string, Bot>; stats: VotingRecord; ballots?: VotingRecord; showDiscussion: boolean
+}) {
   const challengeCount = showDiscussion ? session.challenges.filter((row) => fieldText(row, 'item_id') === itemId).length : 0
   const hasReports = showDiscussion && reportsForItem(session, itemId).length > 0
-  const total = stats.total
-  if (typeof total !== 'number' && !challengeCount && !hasReports) return null
+  const total = fieldNumber(stats, 'total')
+  if (total <= 0 && !challengeCount && !hasReports) return null
+  const supporters = total > 0 && ballots ? session.participants.filter(({ id }) => {
+    const ballot = asRecord(ballots[id])
+    return ballot.self_vote === itemId || (Array.isArray(ballot.external_votes) && ballot.external_votes.includes(itemId))
+  }) : []
+  const supportTitle = supporters.length ? supporters.map(({ name }) => name).join('、') : ballots ? '支持票总数' : '暂计支持票'
   return (
     <div className="inline-vote-item-activity">
       <div className="inline-vote-item-actions">
-        {typeof total === 'number' ? (
-          <span className="inline-vote-support" title="支持票总数">
-            <Icon name="checkmark" size={10} />
+        {total > 0 ? (
+          <span className="inline-vote-support" title={supportTitle}>
+            {supporters.length > 0 && (
+              <span className="inline-vote-support-avatars" aria-hidden="true">
+                {supporters.map((participant) => <ModelMark key={participant.id} participant={participant} participants={participants} size={18} />)}
+              </span>
+            )}
             <span>{total} 支持</span>
           </span>
         ) : null}
@@ -304,16 +316,61 @@ function TimelineSpeaker({ participant, participants, side = 'left', label, clas
   )
 }
 
-function HistoryHeading({ title, detail, icon = 'ellipsis.circle' }: { title: string; detail?: string; icon?: string }) {
-  return (
-    <div className="inline-vote-history-heading">
+type HistoryDisclosure = { id: string; expanded: boolean; preview: () => void; toggle: () => void }
+
+function HistoryHeading({ title, detail, icon = 'ellipsis.circle', disclosure }: {
+  title: string; detail?: string; icon?: string; disclosure?: HistoryDisclosure
+}) {
+  const content = (
+    <>
       <span />
       <span className="inline-vote-stage-title">
         <Icon name={icon} size={11} color="var(--tertiary)" />
         <Text size="footnote" weight="semibold" tone="secondary">{title}</Text>
       </span>
       {detail ? <Text size="footnote" tone="tertiary">{detail}</Text> : null}
+      {disclosure && <Icon name={disclosure.expanded ? 'chevron.up' : 'chevron.down'} size={10} color="var(--tertiary)" />}
       <span />
+    </>
+  )
+  return disclosure ? (
+    <button
+      type="button"
+      className="inline-vote-history-heading inline-vote-ledger-toggle"
+      aria-controls={disclosure.id}
+      aria-expanded={disclosure.expanded}
+      onPointerEnter={(event) => { if (event.pointerType === 'mouse') disclosure.preview() }}
+      onClick={disclosure.toggle}
+    >{content}</button>
+  ) : <div className="inline-vote-history-heading">{content}</div>
+}
+
+function RoundBallotDetails({ title, detail, children }: { title: string; detail: string; children: ReactNode }) {
+  const id = useId()
+  const panel = useRef<HTMLDivElement>(null)
+  const [mode, setMode] = useState<'closed' | 'preview' | 'pinned'>('closed')
+  const closePreview = () => setMode((current) => current === 'preview' ? 'closed' : current)
+
+  return (
+    <div
+      className="inline-vote-round-disclosure"
+      onPointerLeave={(event) => {
+        if (event.pointerType === 'mouse' && !panel.current?.contains(document.activeElement)) closePreview()
+      }}
+      onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) closePreview() }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || mode === 'closed') return
+        event.stopPropagation()
+        event.currentTarget.querySelector('button')?.focus()
+        setMode('closed')
+      }}
+    >
+      <HistoryHeading title={title} detail={detail} icon="checkmark.circle" disclosure={{
+        id, expanded: mode !== 'closed',
+        preview: () => setMode((current) => current === 'closed' ? 'preview' : current),
+        toggle: () => setMode((current) => current === 'pinned' ? 'closed' : 'pinned'),
+      }} />
+      <div ref={panel} id={id} className="inline-vote-ledger-panel" hidden={mode === 'closed'}>{children}</div>
     </div>
   )
 }
@@ -323,6 +380,7 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
   const data = asRecord(session.rounds[round])
   const opened = Object.prototype.hasOwnProperty.call(data, 'actual_voter_count')
   const counts = asRecord(data.counts ?? data.provisional_counts)
+  const ballots = opened ? asRecord(data.ballots) : undefined
   const items = first ? session.items : session.items.filter((item) => Object.prototype.hasOwnProperty.call(counts, fieldText(item, 'id')))
   const submitting = first && session.phase === 'submission' && session.status === 'running'
   const consensus = Object.values(counts).filter((entry) => asRecord(entry).consensus === true).length
@@ -348,8 +406,19 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
 
   return (
     <section className={`inline-vote-vote-round round-${round}${opened ? ' is-opened' : ''}`} aria-label={title}>
-      <HistoryHeading title={title} detail={detail} icon={opened ? 'checkmark.circle' : 'chart.bar'} />
-      {opened ? <BallotLedger session={session} round={round} /> : null}
+      {ballots && (Object.keys(ballots).length || abstentions.length) ? (
+        <RoundBallotDetails title={title} detail={detail}>
+          <BallotLedger session={session} round={round} />
+          {abstentions.length > 0 && (
+            <div className="inline-vote-abstentions">
+              <Text size="footnote" tone="tertiary">弃权</Text>
+              {abstentions.map(({ id, name, label }) => (
+                <span key={id} className="inline-vote-abstention">{name} · {label}</span>
+              ))}
+            </div>
+          )}
+        </RoundBallotDetails>
+      ) : <HistoryHeading title={title} detail={detail} icon={opened ? 'checkmark.circle' : 'chart.bar'} />}
       {session.participants.map((participant) => {
         const proposals = items.filter((item) => fieldText(item, 'author_id') === participant.id)
         if (!proposals.length) return null
@@ -366,7 +435,7 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
                     <Text size="callout" tone="text">{!submitting && <span className="inline-vote-item-number">#{itemOrdinal(session, itemId)}</span>}{itemText(session, itemId)}</Text>
                     {stateNote ? <Text size="footnote" tone="tertiary">{stateNote}</Text> : null}
                   </TimelineSpeaker>
-                  <ItemActivity session={session} itemId={itemId} participants={participants} stats={stats} showDiscussion={first} />
+                  <ItemActivity session={session} itemId={itemId} participants={participants} stats={stats} ballots={ballots} showDiscussion={first} />
                 </div>
               )
             })}
@@ -374,14 +443,6 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
         )
       })}
       {opened && !items.length ? <Text size="footnote" tone="tertiary" className="inline-vote-history-empty">本轮没有参与投票的结论。</Text> : null}
-      {opened && abstentions.length ? (
-        <div className="inline-vote-abstentions">
-          <Text size="footnote" tone="tertiary">弃权</Text>
-          {abstentions.map(({ id, name, label }) => (
-            <span key={id} className="inline-vote-abstention">{name} · {label}</span>
-          ))}
-        </div>
-      ) : null}
     </section>
   )
 }
@@ -627,6 +688,11 @@ export function InlineVotingRow({ initial, group }: { initial: VotingSession; gr
   const result = session.result
   const live = !voteEnded(session.status)
   const showHistory = expanded
+  const shortTopic = session.status === 'complete' && !showHistory
+  const topicCharacters = shortTopic ? Array.from(session.topic) : []
+  const topic = topicCharacters.length > COLLAPSED_TOPIC_LIMIT
+    ? topicCharacters.slice(0, COLLAPSED_TOPIC_LIMIT - 1).join('').trimEnd() + '…'
+    : session.topic
   const statusLabel = STATUS_LABELS[session.status]
   const resultSummary = result
     ? `${resultIds(result, 'consensus').length} 项共识 · ${resultIds(result, 'common_priority').length} 项优先 · ${resultIds(result, 'fallback').length} 项兜底`
@@ -645,7 +711,8 @@ export function InlineVotingRow({ initial, group }: { initial: VotingSession; gr
           </HStack>
           <HStack gap={10} align="flex-start" className="inline-vote-title-row inline-vote-result-title-row">
             <VStack gap={3} grow>
-              <Text as="h3" size="title3" weight="semibold" tone="text" className="inline-vote-topic">{session.topic}</Text>
+              <Text as="h3" size="title3" weight="semibold" tone="text" className="inline-vote-topic"
+                lines={shortTopic ? 2 : undefined} title={shortTopic ? session.topic : undefined}>{topic}</Text>
               {initiator && <Text size="footnote" tone="secondary">由 {initiator.name} 发起</Text>}
             </VStack>
           </HStack>
@@ -680,6 +747,7 @@ export function InlineVotingRow({ initial, group }: { initial: VotingSession; gr
             ) : null}
           </div>
         ) : null}
+        {!live && <footer className="inline-vote-end"><Text size="footnote" tone="tertiary">投票结束</Text></footer>}
         <Sheet open={open} onClose={() => setOpen(false)} width={760} height={780}>
           {isGroup(group) ? <VotingView group={group} initialSessionId={session.id} /> : null}
         </Sheet>

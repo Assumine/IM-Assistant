@@ -79,9 +79,11 @@ class PrototypeTests(unittest.TestCase):
 
             def do_POST(self):
                 received.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+                message = responses.pop(0) if responses else {"content": "model response"}
+                if callable(message):
+                    return message(self)
                 self.send_response(200)
                 self.end_headers()
-                message = responses.pop(0) if responses else {"content": "model response"}
                 self.wfile.write(json.dumps({"choices": [{"message": message}]}).encode())
 
             def do_GET(self):
@@ -752,6 +754,155 @@ class PrototypeTests(unittest.TestCase):
             sent = sending.result(timeout=3)
         self.assertEqual([reply["bot_id"] for reply in sent["replies"]], ["planner", "reviewer"])
         self.assertEqual(self.call("GET", "/api/state")["botActivity"], {})
+
+    def test_stop_disconnects_upstream_and_unblocks_next_message(self):
+        self.call("PATCH", "/api/bots/planner", {"model_id": "live-model"})
+        options = {"invoke_bots": True, "bot_ids": ["planner"]}
+        for stage in ("headers", "body", "after_tool", "plain_fallback"):
+            with self.subTest(stage=stage), ThreadPoolExecutor(max_workers=1) as clients:
+                entered, disconnected = Event(), Event()
+
+                def hang(handler):
+                    if stage == "body":
+                        handler.send_response(200)
+                        handler.send_header("Content-Length", "9999")
+                        handler.end_headers()
+                        handler.wfile.write(b'{"choices":[')
+                    handler.connection.settimeout(4)
+                    entered.set()
+                    try:
+                        if not handler.connection.recv(1):
+                            disconnected.set()
+                    except ConnectionResetError:
+                        disconnected.set()
+                    except TimeoutError:
+                        pass
+
+                def unsupported(handler):
+                    handler.send_response(400)
+                    handler.end_headers()
+                    handler.wfile.write(b"tools unsupported")
+
+                if stage == "after_tool":
+                    self.provider_messages.append({"tool_calls": [{"id": "m", "type": "function",
+                        "function": {"name": "models_list", "arguments": "{}"}}]})
+                if stage == "plain_fallback":
+                    self.provider_messages.append(unsupported)
+                self.provider_messages.extend([hang, {"content": "next " + stage}])
+                sending = clients.submit(self.send, "welcome", "stop " + stage, **options)
+                self.assertTrue(entered.wait(2))
+                if stage == "after_tool":
+                    self.assertEqual(self.received[-1][1]["messages"][-1]["role"], "tool")
+                if stage == "plain_fallback":
+                    self.assertNotIn("tools", self.received[-1][1])
+                self.assertEqual(self.call("POST", "/api/conversations/welcome/stop", {})["stopped"], ["planner"])
+                self.assertTrue(disconnected.wait(1), "upstream still connected")
+                first = sending.result(timeout=1)
+                self.assertEqual(first["replies"], [])
+                # Assert release directly. A fresh request also pays for unrelated SQLite commits.
+                self.assertFalse(self.workspace.conversation_locks["welcome"].locked())
+                next_send = self.send("welcome", "next", **options)
+                self.assertEqual(next_send["replies"][0]["text"], "next " + stage)
+                self.assertFalse(any(row.get("reply_to") == first["message"]["id"]
+                                     for row in self.workspace.snapshot()["messages"]))
+                self.assertFalse(self.workspace.chat_turns)
+
+    def test_stop_discards_late_tool_and_keeps_the_next_turn_alive(self):
+        entered, release, finished = Event(), Event(), Event()
+        self.call("POST", "/api/module-grants/workflows", {"approved": True})
+
+        def delayed(bot, history, tools, execute, instructions_extra="", should_stop=None):
+            if history[-1]["content"] == "first":
+                entered.set()
+                release.wait(4)
+                try:
+                    execute("workflows_create", {"title": "late"})
+                finally:
+                    finished.set()
+            return "ok"
+
+        self.models.respond_with_tools = delayed
+        with ThreadPoolExecutor(max_workers=2) as clients:
+            first = clients.submit(self.send, "welcome", "first", invoke_bots=True, discussion=True)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertCountEqual(self.call("POST", "/api/conversations/welcome/stop", {})["stopped"],
+                                      ["planner", "reviewer"])
+                self.assertEqual(first.result(timeout=1)["replies"], [])
+                self.assertEqual(len(self.send("welcome", "second", invoke_bots=True)["replies"]), 2)
+            finally:
+                release.set()
+            self.assertTrue(finished.wait(1))
+            self.assertEqual(self.workspace.list_workflows()["workflows"], [])
+            self.assertFalse(self.workspace.chat_turns)
+
+    def test_stop_direct_does_not_cancel_same_bot_in_group(self):
+        direct = self.workspace.direct("planner")["id"]
+        group_started, waiting, release = Event(), Event(), Event()
+        original = self.workspace.request_module_grant
+
+        def requested(*args):
+            result = original(*args)
+            waiting.set()
+            return result
+
+        def respond(bot, history, tools, execute, **kwargs):
+            if history[-1]["content"] == "group":
+                group_started.set()
+                release.wait(8)
+                return "group response"
+            execute("workflows_create", {"title": "cancelled"})
+            return "unexpected"
+
+        self.workspace.request_module_grant = requested
+        self.models.respond_with_tools = respond
+        with ThreadPoolExecutor(max_workers=2) as clients:
+            group = clients.submit(self.workspace.send, "welcome", {
+                "text": "group", "invoke_bots": True, "bot_ids": ["planner"]})
+            try:
+                self.assertTrue(group_started.wait(3))
+                chat = clients.submit(self.workspace.send, direct, {"text": "direct"})
+                self.assertTrue(waiting.wait(3))
+                self.assertEqual(self.workspace.stop_conversation(direct)["stopped"], ["planner"])
+                self.assertEqual(chat.result(timeout=1)["replies"], [])
+                self.assertFalse(group.done())
+            finally:
+                release.set()
+                self.workspace.grant_module("workflows", {"approved": True})
+            self.assertEqual(group.result(timeout=3)["replies"][0]["text"], "group response")
+            self.assertFalse(self.workspace.list_workflows()["workflows"])
+
+    def test_workflow_management_opt_in_exposes_a_working_creation_tool(self):
+        path = "/api/bots/reviewer"
+        self.call("PATCH", path, {"model_id": "live-model"})
+        options = {"invoke_bots": True, "bot_ids": ["reviewer"]}
+        self.send("welcome", "创建 workflow", **options)
+        before = self.received[-1][1]
+        self.assertNotIn("workflows_create", {x["function"]["name"] for x in before["tools"]})
+        self.assertIn("工作流管理", before["messages"][0]["content"])
+        denied = self.call("PATCH", path, {"workflows_enabled": True}, expected=403)
+        self.assertEqual(denied["module"], "workflows")
+        self.call("POST", "/api/module-grants/workflows", {"approved": True})
+        self.call("PATCH", path, {"workflows_enabled": "yes"}, expected=400)
+        enabled = self.call("PATCH", path, {"workflows_enabled": True})
+        self.assertIn("workflows.manage", enabled["capabilities"])
+        self.provider_messages.append({"tool_calls": [{"id": "w", "type": "function", "function": {
+            "name": "workflows_create", "arguments": json.dumps({"title": "test canvas"})}}]})
+        self.send("welcome", "创建 workflow", **options)
+        request = self.received[-2][1]
+        self.assertIn("workflows_create", {x["function"]["name"] for x in request["tools"]})
+        receipt = json.loads(self.received[-1][1]["messages"][-1]["content"])
+        created = self.call("GET", "/api/workflows")["workflows"][0]
+        self.assertEqual(created, receipt["result"]["workflow"])
+        self.assertEqual(created["creatorBotId"], "reviewer")
+        self.assertEqual(created["graph"], {"nodes": [], "edges": [], "strokes": []})
+        self.assertIsNone(created["running"])
+        disabled = self.call("PATCH", path, {"workflows_enabled": False})
+        self.assertEqual(set(disabled["capabilities"]), set(enabled["capabilities"]) - {"workflows.manage"})
+        self.call("POST", path + "/agent-tools", {"tool": "workflows_create", "arguments": {"title": "bad"}}, expected=403)
+        self.call("PATCH", path, {"manage_team": True})
+        self.call("POST", path + "/agent-tools", {"tool": "bots_create", "arguments": {
+            "name": "child", "workflows_enabled": True}}, expected=403)
 
     def test_group_can_interrupt_each_member_independently(self):
         entered = Event()

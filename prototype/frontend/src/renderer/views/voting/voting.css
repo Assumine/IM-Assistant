@@ -603,6 +603,18 @@
 .inline-vote-title-row,
 .inline-vote-result-title-row { min-width: 0; grid-column: 1 / -1; }
 .inline-vote-topic { overflow-wrap: anywhere; text-wrap: pretty; }
+.inline-vote-end {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 14px 4px 3px;
+}
+.inline-vote-end::before,
+.inline-vote-end::after {
+  content: '';
+  flex: 1;
+  border-top: 1px solid var(--border);
+}
 .inline-vote-icon-button {
   display: inline-flex;
   align-items: center;
@@ -1145,7 +1157,6 @@
     min-height: 22px;
     padding: 2px 6px;
   }
-  .inline-vote-support-avatars,
   .inline-vote-challenger-avatars,
   .inline-vote-signal-label {
     display: none;
@@ -1367,8 +1378,27 @@
   border-radius: 10px;
   background: color-mix(in srgb, var(--field) 16%, transparent);
 }
-.inline-vote-vote-round > .inline-vote-history-heading {
+.inline-vote-vote-round > .inline-vote-history-heading,
+.inline-vote-ledger-toggle {
   padding: 3px 0 4px;
+}
+.inline-vote-ledger-toggle {
+  width: 100%;
+  border: 0;
+  border-radius: var(--radius-s);
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.inline-vote-ledger-toggle:hover,
+.inline-vote-ledger-toggle[aria-expanded='true'] { background: var(--field); }
+.inline-vote-ledger-toggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.inline-vote-ledger-toggle > span:first-child,
+.inline-vote-ledger-toggle > span:last-child { min-width: 0; }
+.inline-vote-ledger-panel {
+  background: var(--field);
+  border-radius: var(--radius-s);
+  padding: 4px 8px 6px;
 }
 .inline-vote-vote-round .inline-vote-item-activity { align-self: center; }
 .inline-vote-vote-round .inline-vote-support { font-variant-numeric: tabular-nums; }

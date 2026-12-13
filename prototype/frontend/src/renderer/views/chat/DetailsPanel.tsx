@@ -2,10 +2,10 @@ import { hasLibrary } from '@shared/artifacts'
 import { closeView, hasTerminal, isThreadTab, multiView, PANEL_VIEWS, panelLayout, showChooser, showView, threadTab, toggleSplit, type PanelView } from '@shared/panel-layout'
 import { isGroup, isWorking, type Bot } from '@shared/models'
 import type { WorkTask } from '@shared/work'
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { AgentIcon } from '../../components/AgentIcon'
 import { BotAvatar, GroupAvatar } from '../../components/Avatar'
-import { IconButton } from '../../components/Controls'
+import { Button, IconButton } from '../../components/Controls'
 import { analytics, useScreenViewed } from '../../store/analytics'
 import { LeadAgentBadge } from '../../components/LeadAgentBadge'
 import { Icon } from '../../components/Icon'
@@ -76,9 +76,12 @@ export function DetailsPanel({ botId, routineId, editGroup, openArtifact, openCa
   const store = useStore()
   const bot = store.bots.get(botId) ?? null
   const group = !!bot && isGroup(bot)
+  const [groupLibraryId, setGroupLibraryId] = useState<string | null>(null)
   useScreenViewed('bot_details')
   // A view this computer's Codync has no page for (the Library or the Terminal, on an older host) is not offered.
   const host = store.hostVersion?.version
+  const groupLibrary = window.codync.artifacts.sandboxedPreview && hasLibrary(host)
+  const showingGroupLibrary = groupLibrary && groupLibraryId === botId
   const own = PANEL_VIEWS.filter((v) => v.id !== 'computer' && (v.id !== 'library' || hasLibrary(host)) && (v.id !== 'terminal' || hasTerminal(host)))
   // The bot's threads open as tabs too, named by their task; a thread's tab goes with its task.
   const threads = (bot?.work ?? []).filter((t) => t.thread && t.id !== thread?.id)
@@ -114,9 +117,16 @@ export function DetailsPanel({ botId, routineId, editGroup, openArtifact, openCa
             {docked ? null : <div className="details-actions"><IconButton title="Close details" icon="xmark" size={26} onClick={close} /></div>}
             <div className="details-scroll" tabIndex={-1} data-autofocus>
               <Identity bot={bot} />
-              <GroupVotingCard group={bot} />
-              <GroupMembersList group={bot} editGroup={editGroup} />
-                  </div>
+              {groupLibrary && <Button kind="secondary" onClick={() => setGroupLibraryId(showingGroupLibrary ? null : botId)}>
+                {tr(showingGroupLibrary ? 'Details' : 'Library')}
+              </Button>}
+              {showingGroupLibrary ? <LibraryView botId={botId} openArtifact={openArtifact} /> : (
+                <>
+                  <GroupVotingCard group={bot} />
+                  <GroupMembersList group={bot} editGroup={editGroup} />
+                </>
+              )}
+            </div>
           </>
         ) : bot ? (
           <>

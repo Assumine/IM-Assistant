@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import webbrowser
+from hashlib import sha256
 from email.utils import formatdate
 from functools import lru_cache
 from http.cookies import CookieError, SimpleCookie
@@ -14,6 +15,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
 from models import Models
+from device_terminal import METHODS as TERMINAL_METHODS
 from security import (
     SESSION_COOKIE,
     SESSION_TTL_SECONDS,
@@ -209,7 +211,20 @@ class LocalRequest(BaseHTTPRequestHandler):
                     return
                 raise ApiError("需要登录", 401)
 
+            if self.command == "POST" and (match := re.fullmatch(r"/api/details/([a-zA-Z]+)", path)):
+                method = match[1]
+                body = self.read_payload()
+                workspace = self.server.workspace
+                if method in TERMINAL_METHODS:
+                    result = workspace.terminals.call(self.terminal_owner(), method, body)
+                else:
+                    result = workspace.chat_details(method, body)
+                self.json_response(result)
+                return
             if self.command == "GET":
+                if match := re.fullmatch(r"/api/term/([0-9a-f]{32})", path):
+                    self.server.workspace.terminals.stream(self.terminal_owner(), match[1], self)
+                    return
                 if path == "/api/state":
                     snapshot = self.server.workspace.snapshot
                     self.json_response(snapshot(compact=True) if url.query == "view=sync" else snapshot())
@@ -321,6 +336,14 @@ class LocalRequest(BaseHTTPRequestHandler):
         if history:
             return self.server.workspace.receive_history(conversation_id, int(cursor[0]), int(limit[0]))
         return self.server.workspace.receive(int(cursor[0]), int(limit[0]), conversation_id)
+
+    def terminal_owner(self):
+        if self.server.basic_auth is None:
+            raise ApiError("终端需要开启服务登录认证", 403)
+        credential = self.headers.get("Authorization")
+        if not self.server.basic_auth.accepts(credential):
+            credential = self.session_token()
+        return sha256(credential.encode()).hexdigest()
 
     def is_authenticated(self):
         auth = self.server.basic_auth

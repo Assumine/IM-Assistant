@@ -336,11 +336,13 @@ class SandboxFlow:
                 raise ApiError("审批续办仅可调用原 Bot 的沙盒工具", 403)
             return self.ws._model_tool(bot, name, args, sandbox_origin=turn.source(frame))
 
+        chat = None
         if turn.kind == "chat":
-            self.ws.set_bot_activity(turn.bot, key, turn.target, "responding")
+            chat = self.ws.set_bot_activity(turn.bot, key, turn.target, "responding")
         try:
-            answer = self.ws.models.resume_tools(bot, json.loads(raw), receipt, [SANDBOX_TOOL],
-                                                  ToolExecutor(invoke), stopped)
+            resume = self.ws.models.resume_tools
+            args = (bot, json.loads(raw), receipt, [SANDBOX_TOOL], ToolExecutor(invoke), stopped)
+            answer = chat.run(resume, *args) if chat else resume(*args)
             error = False
         except SandboxHandoff:
             return  # The next pending request replaced this turn atomically.

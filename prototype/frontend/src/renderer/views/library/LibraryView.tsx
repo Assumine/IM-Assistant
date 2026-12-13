@@ -1,16 +1,17 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Artifact, LibraryItem } from '@shared/artifacts'
 import { fill } from '@shared/fill'
-import { isImageName, type Attachment, type SharedFile } from '@shared/models'
+import { isImageName, showsAsImage, type Attachment, type SharedFile } from '@shared/models'
 import { DropdownMenu, IconButton } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
 import { HStack, VStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { libraryGroups } from '../../lib/library-groups'
+import { downloadBytes } from '../../lib/browser-download'
 import { useTr } from '../../lib/use-language'
 import { useScreenViewed } from '../../store/analytics'
 import { useStore } from '../../store/context'
-import { AttachmentImage, AttachmentViewer, attachmentSymbol } from '../chat/Attachments'
+import { AttachmentImage, AttachmentViewer, attachmentSymbol, type ImageSource } from '../chat/Attachments'
 import { byteCount, downloadAction, downloadDetail } from '../chat/file-card'
 import { artifactShareItems, renameArtifact, TitleField } from './ArtifactParts'
 
@@ -23,7 +24,7 @@ export function LibraryView({ botId, openArtifact }: { botId: string; openArtifa
   const store = useStore()
   const [items, setItems] = useState<LibraryItem[]>([])
   const [error, setError] = useState<string | null>(null)
-  const [viewing, setViewing] = useState<Attachment | null>(null)
+  const [viewing, setViewing] = useState<ImageSource | null>(null)
   useScreenViewed('library')
   // Read again when the chat gets an artifact card or a file.
   const shared = store.allEntries(botId).filter((e) => e.data.artifact || e.data.files?.length || e.data.attachments?.length).length
@@ -54,16 +55,16 @@ export function LibraryView({ botId, openArtifact }: { botId: string; openArtifa
                 item.kind === 'artifact' ? (
                   <ArtifactRow key={item.artifact.id} artifact={store.artifacts.byId.get(item.artifact.id) ?? item.artifact} open={() => openArtifact(item.artifact.id)} onError={setError} />
                 ) : item.kind === 'file' ? (
-                  <FileRow key={item.file.id} entryId={item.entryId} file={item.file} />
+                  <FileRow key={item.file.id} entryId={item.entryId} file={item.file} view={() => setViewing({ file: item.file, entryId: item.entryId })} />
                 ) : (
-                  <AttachmentRow key={item.file.id} botId={botId} file={item.file} view={() => setViewing(item.file)} />
+                  <AttachmentRow key={item.file.id} botId={botId} file={item.file} view={() => setViewing({ file: item.file, botId })} onError={setError} />
                 ),
               )}
             </VStack>
           </section>
         ))
       )}
-      <AttachmentViewer source={viewing && { file: viewing, botId }} close={() => setViewing(null)} />
+      <AttachmentViewer source={viewing} close={() => setViewing(null)} />
     </VStack>
   )
 }
@@ -123,31 +124,51 @@ function ArtifactRow({ artifact, open, onError }: { artifact: Artifact; open: ()
 }
 
 /** A file the bot shared: saved like its card in the chat. */
-function FileRow({ entryId, file }: { entryId: string; file: SharedFile }) {
+function FileRow({ entryId, file, view }: { entryId: string; file: SharedFile; view: () => void }) {
   const store = useStore()
   const state = store.fileDownloads.states.get(file.id)
   const busy = state?.kind === 'downloading'
+  const name = <Name name={file.name} detail={downloadDetail(state, file)} failed={state?.kind === 'failed'} />
+  const preview = showsAsImage(file)
   return (
     <Row
-      leading={<Icon name={attachmentSymbol(file.name)} size={16} color="var(--secondary)" />}
+      leading={preview ? <AttachmentImage source={{ file, entryId }} fit="icon" /> : <Icon name={attachmentSymbol(file.name)} size={16} color="var(--secondary)" />}
       trailing={<IconButton title={downloadAction(state)} icon={busy ? 'xmark' : 'arrow.down.to.line'} onClick={() => (busy ? store.fileDownloads.cancel(file.id) : void store.fileDownloads.save(store.client, entryId, file))} />}
     >
-      <Name name={file.name} detail={downloadDetail(state, file)} failed={state?.kind === 'failed'} />
+      {preview ? <button className="library-row-open" onClick={view}>{name}</button> : name}
     </Row>
   )
 }
 
 /** A file the user sent: an image opens full size, like in the chat. */
-function AttachmentRow({ botId, file, view }: { botId: string; file: Attachment; view: () => void }) {
+function AttachmentRow({ botId, file, view, onError }: { botId: string; file: Attachment; view: () => void; onError: (message: string | null) => void }) {
+  const store = useStore()
+  const [busy, setBusy] = useState(false)
+  async function download() {
+    setBusy(true)
+    onError(null)
+    try {
+      const bytes = await store.attachmentData(file.id, botId)
+      if (!bytes || bytes.byteLength !== file.size) throw new Error('无法下载附件，或附件内容不完整。')
+      downloadBytes(file.name, bytes)
+    } catch (error) {
+      onError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const trailing = window.codync.artifacts.sandboxedPreview
+    ? <IconButton title="下载附件" icon="arrow.down.to.line" disabled={busy} onClick={() => void download()} />
+    : undefined
   if (!isImageName(file.name)) {
     return (
-      <Row leading={<Icon name={attachmentSymbol(file.name)} size={16} color="var(--secondary)" />}>
+      <Row leading={<Icon name={attachmentSymbol(file.name)} size={16} color="var(--secondary)" />} trailing={trailing}>
         <Name name={file.name} detail={byteCount(file.size)} />
       </Row>
     )
   }
   return (
-    <Row leading={<AttachmentImage source={{ file, botId }} fit="icon" />}>
+    <Row leading={<AttachmentImage source={{ file, botId }} fit="icon" />} trailing={trailing}>
       <button className="library-row-open" onClick={view}>
         <Name name={file.name} detail={byteCount(file.size)} />
       </button>

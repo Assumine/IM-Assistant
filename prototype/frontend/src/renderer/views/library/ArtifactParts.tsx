@@ -1,8 +1,9 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { artifactFrameURL, type Artifact } from '@shared/artifacts'
 import type { MenuItem } from '../../components/Menu'
 import type { BotStore } from '../../store/bot-store'
 import type { ArtifactHTML } from '../../store/artifacts'
+import { artifactPreviewDocument } from '../../lib/artifact-preview'
 import { useTr } from '../../lib/use-language'
 import './library.css'
 
@@ -10,7 +11,27 @@ import './library.css'
  * An artifact in a frame of its own origin (`main/artifacts.ts`): the whole artifact, or for a card its top, scaled down and
  * out of reach of the pointer.
  */
-export function ArtifactFrame({ id, html, title, preview = false }: { id: string; html: ArtifactHTML; title: string; preview?: boolean }) {
+type ArtifactFrameProps = { id: string; html: ArtifactHTML; title: string; preview?: boolean }
+
+export function ArtifactFrame(props: ArtifactFrameProps) {
+  return window.codync.artifacts.sandboxedPreview ? <WebArtifactFrame {...props} /> : <DesktopArtifactFrame {...props} />
+}
+
+function WebArtifactFrame({ html, title, preview = false }: ArtifactFrameProps) {
+  const srcDoc = useMemo(() => artifactPreviewDocument(html.bytes), [html])
+  return <iframe
+    className={preview ? 'artifact-frame preview' : 'artifact-frame'}
+    srcDoc={srcDoc}
+    title={title}
+    sandbox=""
+    referrerPolicy="no-referrer"
+    tabIndex={preview ? -1 : undefined}
+    aria-hidden={preview || undefined}
+    loading="lazy"
+  />
+}
+
+function DesktopArtifactFrame({ id, html, title, preview = false }: ArtifactFrameProps) {
   const [shown, setShown] = useState<number | null>(null)
   useEffect(() => {
     let live = true
@@ -79,6 +100,8 @@ export function artifactShareItems(store: BotStore, artifact: Artifact, onError:
   const run = (work: () => Promise<void>) => () => void work().then(() => onError(null), (e: unknown) => onError(errorText(e)))
   return [
     { title: 'Save as HTML', icon: 'arrow.down.to.line', action: run(() => store.artifacts.save(store.client, artifact)) },
-    { title: 'Open in browser', icon: 'safari', action: run(() => store.artifacts.openInBrowser(store.client, artifact)) },
+    ...(!window.codync.artifacts.sandboxedPreview
+      ? [{ title: 'Open in browser', icon: 'safari', action: run(() => store.artifacts.openInBrowser(store.client, artifact)) }]
+      : []),
   ]
 }
