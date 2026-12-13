@@ -2,6 +2,7 @@
 // number of its threads take tasks from it. The chat shows one capsule above the composer; the bot's Details lists
 // the tasks. A thread is where a task is worked, with its own session (`threads.ts` reads its transcript).
 
+import { researchStatus, type ResearchStatus } from './research.ts'
 import { compactCount } from './compact-count.ts'
 import { parseDot, type Dot } from './dot.ts'
 import { fill } from './fill.ts'
@@ -67,6 +68,7 @@ export interface WorkTask {
   status: WorkStatus
   /** What its thread is doing now; empty until it says. */
   activity: string
+  research?: ResearchStatus
   /** The thread that has or had it; null for one no thread has taken. */
   thread: string | null
   wait: WorkWait | null
@@ -278,6 +280,7 @@ export function normalizeWork(raw: unknown): WorkTask[] {
           title: t.title ?? '',
           status: t.status as WorkStatus,
           activity: t.activity ?? '',
+          ...(t.research ? { research: researchStatus(t.research) } : {}),
           thread: t.thread ?? null,
           wait: t.wait && WAITS.includes(t.wait.kind ?? '') ? { kind: t.wait.kind as WorkWait['kind'], ahead: t.wait.ahead ?? 1, ...(t.wait.agent ? { agent: t.wait.agent } : {}), ...(typeof t.wait.at === 'number' ? { at: t.wait.at } : {}) } : null,
           cutIn: t.cutIn ?? false,

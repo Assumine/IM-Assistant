@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, Spinner } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
-import { ModalHeader, Sheet, SheetPage } from '../../components/Overlay'
+import { Dialog, ModalHeader, Sheet, SheetPage } from '../../components/Overlay'
 import { HStack, VStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { useStore } from '../../store/context'
@@ -13,6 +13,7 @@ import {
   fieldText,
   phaseIndex,
   VOTING_PHASE_LABELS,
+  voteEnded,
   type VotingParticipant,
   type VotingPhase,
   type VotingRecord,
@@ -26,7 +27,40 @@ import './voting.css'
 
 const DEFAULT_SECONDS = 120
 const PHASE_SECONDS = [60, 120, 180, 300, 600]
-const STATUS_LABELS = { running: '进行中', awaiting_human: '等待裁定', complete: '已完成' } as const
+export const STATUS_LABELS = { running: '进行中', awaiting_human: '等待裁定', complete: '已完成', stopped: '已停止' } as const
+
+/** A stop applies only to this vote, even if the group has started another one. */
+export function StopVoteButton({ session, compact = false }: { session: VotingSession; compact?: boolean }) {
+  const store = useStore()
+  const [confirm, setConfirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  if (voteEnded(session.status)) return null
+  const stop = async () => {
+    if (busy) return
+    setBusy(true)
+    setError('')
+    try {
+      await store.stopVotingSession(session.id)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
+      setConfirm(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return <>
+    {compact ? <button type="button" className="inline-vote-icon-button" aria-label="停止投票" title="停止投票"
+      disabled={busy} onClick={() => setConfirm(true)}>
+      {busy ? <Spinner size={13} /> : <Icon name="stop.circle" size={14} />}
+    </button> :
+      <Button kind="secondary" disabled={busy} onClick={() => setConfirm(true)}>{busy ? '正在停止…' : '停止投票'}</Button>}
+    <Dialog open={confirm} title="停止这场投票？"
+      message={error || `「${session.topic}」将保留已提交的内容，不再接收新票或生成最终结果。`}
+      actions={[{ title: '确认停止', destructive: true, action: () => void stop() }]}
+      onClose={() => { setConfirm(false); setError('') }} />
+  </>
+}
 
 /** The compact entry in a group's Details panel. */
 export function GroupVotingCard({ group }: { group: Bot }) {
@@ -186,8 +220,8 @@ export function VotingView({ group, initialSessionId = null }: { group: Bot; ini
           </HStack>
           <button
             className={`voting-new${showCreate ? ' on' : ''}`}
-            disabled={records.some((item) => item.status !== 'complete')}
-            title={records.some((item) => item.status !== 'complete') ? '本群已有进行中的投票' : undefined}
+            disabled={records.some((item) => !voteEnded(item.status))}
+            title={records.some((item) => !voteEnded(item.status)) ? '本群已有进行中的投票' : undefined}
             onClick={() => { setShowCreate(true); setShowHistory(false); setError('') }}
           >
             <Icon name="plus" size={12} /> 发起新投票
@@ -301,7 +335,7 @@ function SessionView({ session, disconnected, onDecide }: {
   onDecide: (reportId: string, violation: boolean, reason: string) => Promise<void>
 }) {
   const initiator = session.participants.find((participant) => participant.id === session.initiator_bot_id)
-  const complete = session.status === 'complete'
+  const ended = voteEnded(session.status)
   const reached = (phase: VotingPhase) => phaseIndex(session.phase) >= phaseIndex(phase)
   return (
     <VStack gap={16} className="voting-session">
@@ -309,14 +343,20 @@ function SessionView({ session, disconnected, onDecide }: {
         <HStack gap={6} align="center">
           <StatusDot status={session.status} />
           <Text size="caption" tone="secondary">{STATUS_LABELS[session.status]}</Text>
-          {initiator && <Text size="caption" tone="secondary">由 {initiator.name} 发起</Text>}
+          {initiator && <Text size="caption" tone="secondary" truncate>由 {initiator.name} 发起</Text>}
+          <span className="voting-spacer" />
+          <StopVoteButton session={session} />
         </HStack>
         <Text as="h3" size="title2" weight="semibold">{session.topic}</Text>
       </VStack>
-      {complete ? <SessionParticipants session={session} /> : <VotingActivity session={session} disconnected={disconnected} />}
+      {session.status === 'stopped' && <HStack gap={8} align="center">
+        <Text size="caption" tone="secondary" grow>{stageTitle(session)}，未生成最终结果</Text>
+        <ExportVote session={session} />
+      </HStack>}
+      {ended ? <SessionParticipants session={session} /> : <VotingActivity session={session} disconnected={disconnected} />}
       {session.result && <Result session={session} />}
       <Reports session={session} onDecide={onDecide} />
-      {!complete && <PhaseRail phase={session.phase} />}
+      {!ended && <PhaseRail phase={session.phase} />}
       <Items session={session} />
       {reached('ballot_1') && <Ballots session={session} roundKey="1" title="第一轮投票" />}
       {reached('challenge') && <Collection phase="challenge" name="质疑" icon="bubble.left" rows={session.challenges} session={session} />}
@@ -416,7 +456,7 @@ function Collection({ name, icon, rows, phase, session }: {
       <SectionTitle icon={icon} title={name} count={rows.filter((row) => !row.unanswered).length} />
       {rows.length ? rows.map((row, index) => (
         <CollectionRow key={fieldText(row, 'id') || name + index} row={row} session={session} />
-      )) : <Text size="footnote" tone="tertiary">{session.phase === phase ? '暂未收到' : '本轮没有'}{name}。</Text>}
+      )) : <Text size="footnote" tone="tertiary">{!voteEnded(session.status) && session.phase === phase ? '暂未收到' : '本轮没有'}{name}。</Text>}
     </section>
   )
 }
@@ -456,7 +496,7 @@ function Ballots({ session, roundKey, title }: { session: VotingSession; roundKe
   return (
     <section className="voting-collection">
       <SectionTitle icon="checkmark.seal" title={title} count={null} />
-      <Text size="footnote" tone="secondary">{opened ? '实际投票 ' + people + ' 人' : '实时暂计，收票后按实际参与人数核算'}</Text>
+      <Text size="footnote" tone="secondary">{opened ? '实际投票 ' + people + ' 人' : session.status === 'stopped' ? '停止时的暂计票数，未结算' : '实时暂计，收票后按实际参与人数核算'}</Text>
       {opened && <BallotLedger session={session} round={roundKey} />}
       {rows.length ? (
         <div className="voting-counts">
@@ -534,6 +574,7 @@ function Report({ report, session, onDecide }: { report: VotingRecord; session: 
           (session.participants.find((participant) => participant.id === id)?.name || '模型') +
           (vote === true ? '同意' : vote === false ? '反对' : '缺席')).join(' · ')}</Text>
       )}
+      {status === 'stopped' && <Text size="footnote" tone="tertiary">投票已停止，举报未裁定</Text>}
       {status === 'pending' && <Text size="footnote" tone="tertiary">{voting ? '已表决 ' + Object.keys(votes).length + '/3' : '等待表决'}</Text>}
       {awaitingHuman ? (
         <div className="voting-decision">
@@ -546,10 +587,10 @@ function Report({ report, session, onDecide }: { report: VotingRecord; session: 
   )
 }
 
-function Result({ session }: { session: VotingSession }) {
+function ExportVote({ session }: { session: VotingSession }) {
   const store = useStore()
   const [exporting, setExporting] = useState(false)
-  const result = session.result!
+  const [error, setError] = useState('')
   const download = async () => {
     setExporting(true)
     try {
@@ -561,13 +602,24 @@ function Result({ session }: { session: VotingSession }) {
       anchor.download = `voting-${session.id}.json`
       anchor.click()
       URL.revokeObjectURL(url)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason))
     } finally {
       setExporting(false)
     }
   }
+  return <VStack gap={4}>
+    <Button kind="secondary" disabled={exporting} onClick={download}>{exporting ? '正在导出…' : '导出完整 JSON'}</Button>
+    {error && <Text size="caption" tone="danger">{error}</Text>}
+  </VStack>
+}
+
+function Result({ session }: { session: VotingSession }) {
+  const result = session.result!
   return (
     <section className="voting-result">
-      <HStack justify="space-between" align="center"><SectionTitle icon="checkmark.seal" title="最终结果" count={null} /><Button kind="secondary" disabled={exporting} onClick={download}>{exporting ? '正在导出…' : '导出完整 JSON'}</Button></HStack>
+      <HStack justify="space-between" align="center"><SectionTitle icon="checkmark.seal" title="最终结果" count={null} /><ExportVote session={session} /></HStack>
       <ResultIds label="共识" ids={result.consensus} session={session} />
       <ResultIds label="共同优先项" ids={result.common_priority} session={session} />
       <ResultIds label="兜底方案" ids={result.fallback} session={session} />

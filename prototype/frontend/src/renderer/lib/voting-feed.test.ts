@@ -59,6 +59,18 @@ test('a decision wins over an older in-flight response and a closed card never c
   close()
 })
 
+test('a stopped vote stays closed when another client or a delayed poll returns an earlier phase', async () => {
+  const { feed, reads, snapshots, stop } = controlled()
+  reads[0].resolve(vote(1))
+  await setImmediate()
+  feed.publish(vote(3, 'stopped'))
+  reads[1].resolve(vote(2, 'awaiting_human'))
+  await setImmediate()
+  assert.equal(snapshots.at(-1)?.session?.status, 'stopped')
+  assert.equal(reads.length, 2)
+  stop()
+})
+
 test('a failed watch keeps the last result and releases its retry when hidden', async () => {
   const { snapshots, reads, stop } = controlled()
   reads[0].resolve(vote(2))

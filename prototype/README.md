@@ -36,7 +36,10 @@ python prototype/backend/server.py
 | `DELETE /api/bots/{id}` | 删除 Bot，并从群成员、直接会话、任务和相关消息中清理引用。 |
 | `GET /api/workflows`、`POST /api/workflows` | 列出或创建工作流。 |
 | `GET /api/workflows/{id}`、`PATCH /api/workflows/{id}`、`DELETE /api/workflows/{id}` | 读取、保存、启停、改名或删除工作流。 |
-| `POST /api/workflows/{id}/runs`、`GET /api/workflows/{id}/runs` | 启动工作流并列出历史运行。 |
+| `POST /api/workflows/{id}/runs`、`GET /api/workflows/{id}/runs` | 启动工作流或按时间倒序列出运行。查询参数 `limit` 默认为 20，范围 1 到 100。翻页时传上页末条的 `beforeStartedAt` 和 `beforeId`。 |
+| `GET /api/workflows/{id}/versions`、`GET /api/workflows/{id}/versions/{versionId}` | 读取历史版本目录或单个画布快照。 |
+| `POST /api/workflows/{id}/versions/{versionId}/restore` | 提交当前版本号恢复画布，例如 `{"baseRevision":3}`。版本冲突会返回 `ok: false` 和最新画布。 |
+| `POST /api/workflow-runs/{id}/retry-review` | 仅重试中断的研究复核。请求体中的 `attempt` 必须等于上次复核的序号。 |
 | `GET /api/workflow-runs/{id}`、`POST /api/workflow-runs/{id}/stop` | 读取运行详情或停止运行。 |
 | `POST /api/workflow-steps/{id}/decision` | 批准或拒绝等待中的工作流步骤。 |
 | `GET /api/workflow-steps/{id}`、`POST /api/workflow-steps/{id}/retry`、`POST /api/workflow-steps/{id}/stop` | 读取、重试或停止单个步骤。 |
@@ -51,7 +54,10 @@ python prototype/backend/server.py
 
 ## 工作流执行
 
-- 客户端每次新运行生成一个 `requestId`，网络重发沿用该编号。Bot 工具使用 `request_id`。同一工作流内相同编号返回已有运行，即使运行已失败或服务已重启。省略编号会创建新运行。复用编号但改变 `fromNodeId` 会返回 HTTP 409。
+- 本地服务支持手动运行和保存结果。编辑器根据主机声明的 `workflowFeatures` 提供附加操作。脚本、单节点独立运行、定时触发、Webhook 和另投聊天窗口在此服务中均未启用。禁用画布会阻止启动新运行，已有操作需要单独停止。
+- 有任务说明的 Agent 节点同时接收说明和上游输出。失败后只重试该步骤，使用原运行快照和输入。
+- 从画布标题打开 **版本历史**，选择旧版本只读预览。选择 **设为当前版本** 会保存恢复前的画布并生成新版本，保留当前名称、启用状态和归属。历史运行仍使用各自的快照，研究路径按新版本重新验证。只保存启用此功能之后发生的画布修订，改名和开关不产生版本。删除工作流也会移除对应的历史版本。
+- 客户端每次新运行生成一个 `requestId`，同时提交当前画布的 `revision`。画布已变更时拒绝新的启动请求。普通工作流提交丢失回执时，先在最近 20 条运行中按编号查找。仍未确认时，在同一画布中不改版本、标题或起点直接重试会沿用原编号。Bot 工具使用 `request_id`。同一工作流内相同编号返回已有运行，即使运行已失败或服务已重启。省略编号会创建新运行。复用编号但改变 `fromNodeId` 会返回 HTTP 409。
 - 运行保留启动时的画布快照。后端按连线执行，条件支持 `contains`、`equals`、`empty`、`regex`。只有匹配 `branch: "yes"` 或 `branch: "no"` 的连线传递原输入，未命中分支记为 `skipped`。辅助提示词随所选节点读取，汇合点只执行一次。无连线的线性步骤按节点数组顺序执行。循环连线和缺少分支标记的条件出线会在运行前报错。
 - 审批通过后按原图继续。仅当前失败的执行步骤允许重试。重试保留旧记录，在同一运行内新增步骤编号并递增 `attempt`，沿用原输入，返回 `running` 时仍需等待结果。拒绝审批、已停止或过期的步骤不能重试。外部操作若已发生，停止不会回滚，重试前需核实结果。
 - `/api/sync` 通过 `workflowActivity` 发送每个工作流最近的运行编号、步骤编号和状态。完整输入输出按需读取运行详情。请求去重覆盖已写入的运行记录，进程中断时不会自动重放未确认的外部操作。

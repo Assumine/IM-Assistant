@@ -609,6 +609,31 @@ class PrototypeTests(unittest.TestCase):
         self.assertTrue(any("清除后的新问题" in str(message.get("content")) for message in model_messages))
 
 
+    def test_workflow_http_versions_and_run_cursor(self):
+        self.call("POST", "/api/module-grants/workflows", {"approved": True})
+        canvas = {"nodes": [{"id": "gate", "kind": "approval"}], "edges": []}
+        key = self.call("POST", "/api/workflows", {"graph": canvas})["workflow"]["id"]
+        url = f"/api/workflows/{key}"
+        self.call("PATCH", url, {"baseRevision": 1, "graph": {"nodes": [], "edges": []}})
+        version, = self.call("GET", url + "/versions")["versions"]
+        entry = url + "/versions/" + version["id"]
+        self.assertEqual(self.call("GET", entry)["graph"], canvas)
+        self.call("POST", entry + "/restore", {}, expected=400)
+        self.assertTrue(self.call("POST", entry + "/restore", {"baseRevision": 1})["conflict"])
+        self.assertEqual(self.call("POST", entry + "/restore", {"baseRevision": 2})["revision"], 3)
+        for _ in range(2):
+            self.call("POST", url + "/runs", {})
+        first = self.call("GET", url + "/runs?limit=1")
+        row, = first["runs"]
+        self.assertTrue(first["hasMore"])
+        self.assertEqual(row["number"], 2)
+        cursor = f"beforeStartedAt={row['startedAt']}&beforeId={row['id']}"
+        last = self.call("GET", url + "/runs?limit=1&" + cursor)
+        self.assertEqual([r["number"] for r in last["runs"]], [1])
+        self.assertFalse(last["hasMore"])
+        for invalid in ["limit=1&limit=1", "limit=200", "limit=zero", "beforeId=1", "beforeStartedAt=2"]:
+            self.call("GET", url + "/runs?" + invalid, expected=400)
+
     def test_workflow_http_retry_dispatches_to_provider_once_and_syncs_result(self):
         self.call("POST", "/api/module-grants/workflows", {"approved": True})
         bot = self.call("POST", "/api/bots", {"name": "测试执行器"})

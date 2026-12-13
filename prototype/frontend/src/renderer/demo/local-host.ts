@@ -62,6 +62,7 @@ interface LocalAttachment {
 interface LocalMessage {
   id: string
   sandboxRequest?: string
+  researchRunId?: string
   sequence: number
   conversation_id: string
   role: 'user' | 'bot' | 'system'
@@ -97,6 +98,7 @@ interface LocalModel {
 interface LocalThreadMessage {
   id: string
   sandboxRequest?: string
+  researchRunId?: string
   sandboxEvent?: boolean
   role: 'user' | 'assistant' | 'system'
   text: string
@@ -118,6 +120,7 @@ interface LocalTask {
   created_at: string
   approval_mode: string
   updatedAt?: string
+  research?: WorkTask['research']
   threadTitle?: string
   threadMessageCount?: number
   sandboxNotice?: { index: number; text: string }
@@ -187,7 +190,8 @@ const GROUP_ACTION_LABELS: Record<string, string> = {
 const taskStatus = (status: string): WorkTask['status'] => {
   if (status === 'pending_approval') return 'needsYou'
   if (status === 'waiting_device') return 'waiting'
-  if (status === 'completed' || status === 'stopped') return 'done'
+  if (status === 'stopped') return 'stopped'
+  if (status === 'completed') return 'done'
   if (status === 'denied' || status === 'failed') return 'failed'
   return 'working'
 }
@@ -277,6 +281,7 @@ export class LocalHost {
       backends: [{ id: BACKEND_ID, name: '模型服务', available: true, installed: true, signedIn: true, command: '', installHint: '' }],
       projects: false,
       workflows: true,
+      workflowFeatures: [],
       analytics: false,
       autoOrder: true,
       botThreadStatus: true,
@@ -330,6 +335,7 @@ export class LocalHost {
       const data: EntryData = {
         text: message.text,
         ...(message.role === 'user' ? { status: 'sent', clientNonce: message.clientNonce ?? this.messageClientNonces.get(message.id) } : {}),
+        ...(message.role === 'bot' && message.researchRunId ? { researchRunId: message.researchRunId } : {}),
         ...(message.role === 'bot' ? { final: true, author: message.bot_id ? this.directChatId(message.bot_id) : undefined } : {}),
         ...(message.role === 'system' ? { style: 'info', sandboxRequest: message.sandboxRequest } : {}),
         ...(target && message.reply_to ? { replyTo: { id: message.reply_to, author: authorName(target), text: target.text } } : {}),
@@ -358,6 +364,7 @@ export class LocalHost {
         title: task.threadTitle ?? `${GROUP_ACTION_LABELS[task.action] ?? task.action} · ${state.bots.find((bot) => bot.id === task.bot_id)?.name ?? 'Bot'}`,
         status: taskStatus(task.status),
         activity: task.result ?? '',
+        ...(task.research ? { research: task.research } : {}),
         thread: task.id,
         wait: task.status === 'waiting_device' ? { kind: 'next', ahead: 1 } : null,
         cutIn: false,
@@ -441,8 +448,9 @@ export class LocalHost {
       autoName: true,
       createdAt: 0,
       rev: this.stamp(),
-      status: tasks.some((task) => task.status === 'needsYou') ? 'needsYou' : memberActivities.length || tasks.some((task) => task.status === 'working') ? 'working' : 'idle',
-      activity: current ? activityLabel(current.state) : tasks.find((task) => task.status === 'needsYou')?.activity ?? '',
+      // The composer stops only a live chat turn. Tasks have their own controls and attention dot.
+      status: current ? 'working' : 'idle',
+      activity: current ? activityLabel(current.state) : '',
       startedAt: current?.startedAt ?? null,
       workingMembers: memberActivities,
       workingChat: memberActivities.length ? this.groupChatId(conversation) : null,
@@ -526,8 +534,8 @@ export class LocalHost {
       autoName: false,
       createdAt: 0,
       rev: this.stamp(),
-      status: tasks.some((task) => task.status === 'needsYou') ? 'needsYou' : currentActivity || tasks.some((task) => task.status === 'working') ? 'working' : 'idle',
-      activity: currentActivity ? activityLabel(currentActivity.state) : tasks.find((task) => task.status === 'needsYou')?.activity ?? '',
+      status: currentActivity ? 'working' : 'idle',
+      activity: currentActivity ? activityLabel(currentActivity.state) : '',
       startedAt: currentActivity?.startedAt ?? null,
       workingChat: currentActivity ? chatId : null,
       work: tasks,
@@ -604,7 +612,7 @@ export class LocalHost {
       data: message.role === 'user'
         ? { text: message.text, status: 'sent', ...(message.clientNonce ? { clientNonce: message.clientNonce } : {}), ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
         : message.role === 'assistant'
-          ? { text: message.text, final: true, author, ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
+          ? { text: message.text, final: true, author, researchRunId: message.researchRunId, ...(message.attachments?.length ? { attachments: message.attachments } : {}) }
           : { text: message.text, style: message.sandboxEvent ? 'info' : 'error', sandboxRequest: message.sandboxRequest,
               ...(message.attachments?.length ? { attachments: message.attachments } : {}) },
       seq: index + 1,
@@ -1192,6 +1200,8 @@ export class LocalHost {
       }
       case 'pendingVotingSessions':
         return this.request('/voting-sessions/pending')
+      case 'stopVotingSession':
+        return this.request(`/voting-sessions/${encodeURIComponent(str('sessionId'))}/stop`, 'POST', {})
       case 'exportVotingSession':
         return this.request(`/voting-sessions/${encodeURIComponent(str('sessionId'))}/export`)
       case 'decideVotingReport':
@@ -1210,14 +1220,37 @@ export class LocalHost {
           })
         return this.request(`/workflow-runs/${encodeURIComponent(result.runId)}`)
       }
-      case 'startWorkflowRun':
-        return this.request(`/workflows/${encodeURIComponent(str('id'))}/runs`, 'POST', {
-          requestId: str('requestId'), ...(b.fromNodeId ? { fromNodeId: b.fromNodeId } : {}),
-        })
-      case 'workflowRuns':
-        return this.request(`/workflows/${encodeURIComponent(str('id'))}/runs?limit=${Number(b.limit ?? 20)}`)
+      case 'startWorkflowRun': {
+        const path = `/workflows/${encodeURIComponent(str('id'))}/runs`
+        const requestId = str('requestId')
+        try {
+          const response = await this.request<{ run: { id: string; requestId: string } }>(path, 'POST', {
+            requestId, revision: b.revision, ...(b.fromNodeId ? { fromNodeId: b.fromNodeId } : {}),
+          })
+          if (!response.run?.id || response.run.requestId !== requestId) throw new Error('未收到本次运行记录')
+          return response
+        } catch (error) {
+          if (error instanceof LocalApiError && error.status < 500) throw error
+          // Recover a lost acknowledgment by reading the native history, never by starting another run.
+          const recent = await this.request<{ runs: { id: string; requestId: string }[] }>(path + '?limit=20').catch(() => null)
+          const saved = recent?.runs?.find((run) => run.requestId === requestId)
+          if (!saved?.id) throw error
+          return this.request(`/workflow-runs/${encodeURIComponent(saved.id)}`)
+        }
+      }
+      case 'workflowRuns': {
+        const query = new URLSearchParams({ limit: String(b.limit ?? 20) })
+        const before = b.before as { startedAt: number; id: string } | undefined
+        if (before) {
+          query.set('beforeStartedAt', String(before.startedAt))
+          query.set('beforeId', before.id)
+        }
+        return this.request(`/workflows/${encodeURIComponent(str('id'))}/runs?${query}`)
+      }
       case 'workflowRun':
         return this.request(`/workflow-runs/${encodeURIComponent(str('runId'))}`)
+      case 'retryResearchReview':
+        return this.request(`/workflow-runs/${encodeURIComponent(str('runId'))}/retry-review`, 'POST', { attempt: b.attempt })
       case 'stopWorkflowRun':
         return this.request(`/workflow-runs/${encodeURIComponent(str('runId'))}/stop`, 'POST', {})
       case 'decideWorkflowStep':
@@ -1230,6 +1263,12 @@ export class LocalHost {
         return this.request(`/workflow-steps/${encodeURIComponent(str('stepId'))}`)
       case 'workflowVersions':
         return this.request(`/workflows/${encodeURIComponent(str('id'))}/versions`)
+      case 'workflowVersion':
+        return this.request(`/workflows/${encodeURIComponent(str('id'))}/versions/${encodeURIComponent(str('versionId'))}`)
+      case 'restoreWorkflowVersion':
+        return this.request(`/workflows/${encodeURIComponent(str('id'))}/versions/${encodeURIComponent(str('versionId'))}/restore`, 'POST', {
+          baseRevision: b.baseRevision,
+        })
       default:
         throw new Error(`本地原型暂未实现 ${method}`)
     }

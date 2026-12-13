@@ -1,3 +1,4 @@
+import json
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -57,6 +58,105 @@ class WorkflowTests(unittest.TestCase):
 
     def start(self, canvas, **payload):
         return self.get(self.ws.start_workflow_run(self.save(canvas), payload)["run"]["id"])
+
+    def test_restore_is_versioned_scoped_and_preserves_running_snapshots(self):
+        old = fork()
+        new = graph([node("gate", "approval")])
+        key = self.save(old)
+        other = self.save(fork("other"))
+        self.ws.update_workflow(key, {"title": "renamed", "enabled": True})
+        self.assertEqual(self.ws.workflow_versions(key, {})["versions"], [])
+        self.assertTrue(self.ws.update_workflow(key, {"graph": new, "baseRevision": 1})["ok"])
+        run = self.ws.start_workflow_run(key, {})["run"]
+        self.assertEqual(self.get(run["id"])["status"], "approval")
+        self.ws.update_workflow(key, {"enabled": False})
+        with self.ws.state(write=True) as (_, data):
+            flow = next(w for w in data["workflows"] if w["id"] == key)
+            flow.update(verifiedRevision=2, verifiedBranches={"gate": ["yes"]})
+        ws = self.reopen()
+        version, = ws.workflow_versions(key, {})["versions"]
+        self.assertEqual((version["kind"], version["revision"]), ("auto", 1))
+        self.assertNotIn("graph", version)
+        self.assertEqual(ws.workflow_version(key, version["id"], {})["graph"], old)
+        with self.assertRaises(ApiError) as missing:
+            ws.workflow_version(other, version["id"], {})
+        self.assertEqual(missing.exception.status, 404)
+        with self.assertRaises(ApiError):
+            ws.restore_workflow_version(other, version["id"], {"baseRevision": 1})
+        self.assertEqual(ws.workflow_versions(other, {})["versions"], [])
+        for base in [True, None, -1]:
+            with self.assertRaises(ApiError):
+                ws.restore_workflow_version(key, version["id"], {"baseRevision": base})
+        with ThreadPoolExecutor(2) as pool:
+            replies = list(pool.map(lambda w: w.restore_workflow_version(key, version["id"], {"baseRevision": 2}),
+                                    [self.ws, ws]))
+        self.assertEqual(sum(r["ok"] for r in replies), 1)
+        self.assertTrue(next(r for r in replies if not r["ok"])["conflict"])
+        current = self.ws.get_workflow(key)["workflow"]
+        self.assertEqual((current["revision"], current["graph"], current["title"]), (3, old, "renamed"))
+        self.assertFalse(current["enabled"])
+        self.assertNotIn("verifiedRevision", current)
+        self.assertNotIn("verifiedBranches", current)
+        self.assertEqual(self.get(run["id"])["graph"], new)
+        self.assertEqual(self.get(run["id"])["status"], "approval")
+        latest, original = ws.workflow_versions(key, {})["versions"]
+        self.assertEqual((latest["revision"], latest["kind"]), (2, "restore"))
+        self.assertEqual(original, version)
+        self.assertEqual(ws.workflow_version(key, latest["id"], {})["graph"], new)
+        ws.stop_workflow_run(run["id"], {})
+        ws.delete_workflow(key)
+        with ws.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM workflow_versions WHERE workflow_id=?", (key,)).fetchone()[0], 0)
+
+    def test_run_history_cursor_survives_time_ties_new_runs_and_actor_filtering(self):
+        key = self.save(graph([node("gate", "approval")]))
+        for actor in ("planner", "reviewer", "planner", "planner", "reviewer"):
+            self.ws.start_workflow_run(key, {}, actor_id=actor)
+        with self.ws.state(write=True) as (_, data):
+            for row in data["workflowRuns"]:
+                row["startedAt"] = 10
+        latest = self.ws.list_workflow_runs(key, {"limit": 2})
+        self.assertEqual([r["number"] for r in latest["runs"]], [5, 4])
+        self.assertTrue(latest["hasMore"])
+        self.ws.start_workflow_run(key, {})
+        cursor = {"id": latest["runs"][-1]["id"], "startedAt": 10}
+        page = self.ws.list_workflow_runs(key, {"limit": 3, "before": cursor})
+        self.assertEqual([r["number"] for r in page["runs"]], [3, 2, 1])
+        self.assertFalse(page["hasMore"])
+        visible = self.ws.list_workflow_runs(key, {"before": cursor}, actor_id="planner")
+        self.assertEqual([r["number"] for r in visible["runs"]], [3, 1])
+        with self.assertRaises(ApiError):
+            self.ws.list_workflow_runs(key, {"before": cursor}, actor_id="reviewer")
+        with self.assertRaises(ApiError):
+            self.ws.list_workflow_runs(key, {"before": {**cursor, "startedAt": 11}})
+
+    def test_agent_receives_its_task_and_upstream_material_on_retry(self):
+        canvas = graph([node("source", "prompt", text="23 箱"), node("check", "agent", task="核对数量", botId="planner")])
+        self.respond.side_effect = [RuntimeError("中断"), "已核对"]
+        failed = self.start(canvas)
+        self.ws.retry_workflow_step(failed["steps"][-1]["id"], {})
+        self.assertEqual(self.get(failed["id"])["status"], "done")
+        self.assertEqual(self.respond.call_count, 2)
+        for call in self.respond.call_args_list:
+            self.assertEqual(json.loads(call.args[1][0]["content"]), {"节点任务": "核对数量", "上游输出": "23 箱"})
+
+    def test_disabled_and_unsupported_runs_do_not_dispatch(self):
+        key = self.save(graph([node("gate", "approval")]))
+        original = self.ws.start_workflow_run(key, {"requestId": "a", "revision": 1})
+        self.ws.update_workflow(key, {"graph": graph([node("worker", "agent", botId="planner")])})
+        with self.assertRaises(ApiError) as stale:
+            self.ws.start_workflow_run(key, {"requestId": "b", "revision": 1})
+        self.assertEqual(stale.exception.status, 409)
+        self.assertEqual(self.ws.start_workflow_run(key, {"requestId": "a", "revision": 1})["run"]["id"], original["run"]["id"])
+        self.ws.update_workflow(key, {"enabled": False})
+        self.assertEqual(self.ws.start_workflow_run(key, {"requestId": "a"})["run"]["id"], original["run"]["id"])
+        with self.assertRaises(ApiError):
+            self.ws.start_workflow_run(key, {"requestId": "b"})
+        for unsupported in (node("start", "trigger", trigger="webhook"), node("start", "trigger", trigger="schedule"),
+                            node("end", "output", target="chat")):
+            with self.assertRaises(ApiError):
+                self.start(graph([node("act", "agent", botId="planner"), unsupported]))
+        self.respond.assert_not_called()
 
     def test_branch_is_exclusive_and_layout_independent(self):
         for text, path, bot in [("ok", "yes", "planner"), ("nope", "no", "reviewer")]:

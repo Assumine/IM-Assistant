@@ -26,6 +26,7 @@ import { SkillText } from './SkillText'
 import { rewindable } from '@shared/rewind'
 import { REWIND_ACTION, rewindItem } from './rewind'
 import { answerLine, offerOf } from '../bots/project-settings'
+import { ResearchRunButton } from '../workflows/ResearchRun'
 import { PermissionCard, ThreadLine } from './PermissionCard'
 import { ConnectionRequestCard } from '../marketplace/ConnectionRequestCard'
 import { AgentSwitchNotice, HandoffNotice, UserSwitchNotice } from './HandoffNotice'
@@ -301,6 +302,7 @@ export function AgentBubble({ entry, openTrace, reply, openArtifact, plain = fal
         </Bubble>
         {reactions ? <MessageActions className="trailing" visible={hovering} reactions={reactions} reply={reply} trace={openTrace} copy={messageCopyItems(store, entry)} /> : null}
       </div>
+      {entry.data.researchRunId && <ResearchRunButton key={entry.data.researchRunId} runId={entry.data.researchRunId} />}
       <ThreadLine entry={entry} />
     </div>
   )

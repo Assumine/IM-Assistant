@@ -5,17 +5,20 @@ import { AnchoredMenu, type MenuItem } from '../../components/Overlay'
 import { HStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { useTr } from '../../lib/use-language'
+import { ResearchRunButton } from './ResearchRun'
 import { WorkflowTip } from './WorkflowTip'
 import { WorkflowTitleMenu } from './WorkflowTitleMenu'
 import { progressOf, runClock, runWhen, type Graph, type RunSummary, type WorkflowStep, type WorkflowVersion } from './workflow'
 
-export function WorkflowHud({ title, researchState, enabled, graph, steps, live, runs, hasMore, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onRunOpen, onOlder, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onShowHistory }: {
+export function WorkflowHud({ title, researchRunId, researchState, enabled, graph, steps, live, starting, runs, hasMore, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onRunOpen, onOlder, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onShowHistory }: {
+  researchRunId?: string
   researchState?: string
   title: string
   enabled: boolean
   graph: Graph | null
   steps: WorkflowStep[]
   live: boolean
+  starting: boolean
   runs: RunSummary[]
   hasMore: boolean
   followLive: boolean
@@ -44,7 +47,7 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
   onPreview: (version: WorkflowVersion) => void
   onShowCurrent: () => void
   onRestore: () => void
-  onScript: () => void
+  onScript?: () => void
   onShowHistory: () => void
 }) {
   const historyButton = useRef<HTMLButtonElement>(null)
@@ -61,7 +64,7 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
       selected: viewing?.id === run.id,
       action: () => onRunOpen(run.id),
     })),
-    ...(hasMore ? [{ title: 'Show older runs', action: onOlder }] : []),
+    ...(hasMore ? [{ title: 'Show older runs', keepsOpen: true, action: onOlder }] : []),
   ]
   return (
     <div className="workflow-hud">
@@ -85,12 +88,13 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
             />
           </span>
         ) : null}
-        {title ? <Switch className="workflow-enabled" on={enabled} label="Enabled" onChange={onEnabled} /> : null}
-        {title ? (
+        {title && !previewLabel ? <Switch className="workflow-enabled" on={enabled} label="Enabled" onChange={onEnabled} /> : null}
+        {title && !previewLabel && onScript ? (
           <WorkflowTip label="Script" below>
             <IconButton className="workflow-script-button" title="Script" systemTip={false} icon="chevron.left.forwardslash.chevron.right" size={34} iconSize={22} onClick={onScript} />
           </WorkflowTip>
         ) : null}
+        {researchRunId && <ResearchRunButton key={researchRunId} runId={researchRunId} compact />}
         {researchState ? (
           <Text className="workflow-hud-label" size="caption" tone="secondary" tabular truncate title={researchState}>{researchState}</Text>
         ) : progress && progress.total > 0 && !previewLabel && (live || (viewing && !followLive)) ? (
@@ -101,7 +105,7 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
           <span className="workflow-viewing">
             <Icon name="clock" size={14} />
             <span>{tr('Run {number}').replaceAll('{number}', String(viewing.number))}</span>
-            <span className="workflow-viewing-time">{runWhenLabel(viewing.startedAt, tr)}</span>
+            <span className="workflow-viewing-time">v{viewing.revision} · {runWhenLabel(viewing.startedAt, tr)}</span>
             <WorkflowTip label="Latest results" below>
               <IconButton title="Latest results" systemTip={false} icon="xmark" size={22} onClick={onLatest} />
             </WorkflowTip>
@@ -109,17 +113,18 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
         ) : null}
         {title ? (
           <WorkflowTip label="History" below>
-            <button ref={historyButton} type="button" className="workflow-history" aria-label={tr('History')} aria-expanded={historyOpen} onClick={() => setHistoryOpen((open) => { if (!open) onShowHistory(); return !open })}>
+            <button ref={historyButton} type="button" className="workflow-history" aria-label={tr('History')} aria-expanded={historyOpen} onClick={() => { if (!historyOpen) onShowHistory(); setHistoryOpen(!historyOpen) }}>
               <Icon name="clock" size={14} />
               <span className="workflow-hud-label">{tr('History')}</span>
               <span className="workflow-history-count">{runs.length}</span>
             </button>
           </WorkflowTip>
         ) : null}
-        <AnchoredMenu open={historyOpen} onClose={() => setHistoryOpen(false)} anchor={historyButton} items={history} />        {title && !previewLabel ? (
+        <AnchoredMenu open={historyOpen} onClose={() => setHistoryOpen(false)} anchor={historyButton} items={history} />
+        {title && !previewLabel && (!viewing || live) ? (
           <WorkflowTip label={live ? 'Stop' : 'Run workflow'} below>
             <Button className="workflow-run-now" label={live ? 'Stop' : 'Run workflow'} onClick={live ? onStop : onRun}
-              disabled={!live && !!researchState && !enabled}>
+              disabled={starting || (!live && !enabled)}>
               {live ? tr('Stop') : <><Icon name="play.fill" size={12} /><span className="workflow-hud-label">{tr('Run workflow')}</span></>}
             </Button>
           </WorkflowTip>
@@ -138,6 +143,7 @@ export function WorkflowHud({ title, researchState, enabled, graph, steps, live,
       {previewLabel ? (
         <HStack gap={8} className="workflow-banner">
           <Text size="caption" grow>{previewLabel}</Text>
+          <Button kind="secondary" onClick={onShowCurrent}>Current canvas</Button>
           <Button onClick={onRestore}>Make current</Button>
         </HStack>
       ) : null}
@@ -154,5 +160,5 @@ function runWhenLabel(startedAt: number, tr: (text: string) => string) {
 function runDetail(run: RunSummary, tr: (text: string) => string) {
   const seconds = Math.max(0, (run.endedAt ?? Date.now()) - run.startedAt) / 1000
   const duration = seconds < 60 ? tr('{seconds} s').replaceAll('{seconds}', seconds.toFixed(3)) : runClock(run.startedAt, run.endedAt)
-  return `${runWhenLabel(run.startedAt, tr)} · ${duration}`
+  return `v${run.revision} · ${runWhenLabel(run.startedAt, tr)} · ${duration}`
 }

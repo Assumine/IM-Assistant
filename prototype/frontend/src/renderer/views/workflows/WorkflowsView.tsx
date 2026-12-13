@@ -22,7 +22,7 @@ import { WorkflowChat } from './WorkflowChat'
 import { ChatSidePanel, useSidePanelWidth } from '../chat/ChatSidePanel'
 import type { BotRef } from '../../lib/bot-ref'
 import type { RosterItem } from '../../store/app-model'
-import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, researchLabel, type Graph, type RunDetail, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, matchesCanvas, mergeRunPage, researchLabel, workflowOptions, type Graph, type RunDetail, type RunPage, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
 import './workflows.css'
 
 /** What the canvas keeps beside the chat. */
@@ -55,8 +55,13 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const [graph, setGraph] = useState<Graph>(emptyGraph())
   const [ready, setReady] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
-  const [runs, setRuns] = useState<RunSummary[]>([])
-  const [hasMore, setHasMore] = useState(false)
+  const [{ runs, hasMore }, setRunPage] = useState<RunPage>({ runs: [], hasMore: false })
+  const updateRun = (run: RunSummary) => setRunPage((page) => ({ ...page, runs: upsertRun(page.runs, run) }))
+  const selection = useRef(selected)
+  selection.current = selected
+  const loadingOlder = useRef(false)
+  const restoring = useRef(false)
+  const viewRequest = useRef(0)
   const [liveRun, setLiveRun] = useState<RunDetail | null>(null)
   const [viewed, setViewed] = useState<RunDetail | null>(null)
   const [versions, setVersions] = useState<WorkflowVersion[]>([])
@@ -70,7 +75,9 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const [researchOpen, setResearchOpen] = useState(false)
   const [material, setMaterial] = useState('')
   const [acceptance, setAcceptance] = useState('')
-  const researchRequest = useRef<string | null>(null)
+  const pendingStart = useRef<{ key: string; requestId: string } | null>(null)
+  const launching = useRef<string | null>(null)
+  const [starting, setStarting] = useState(false)
   const [scriptOpen, setScriptOpen] = useState(false)
   const [scriptText, setScriptText] = useState('')
   const scriptDirty = useRef(false)
@@ -98,12 +105,16 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const chatting = chatOpen && !!selected && store.buildsWorkflowsInThreads
 
   const summary = store.workflows.find((item) => item.id === selected) ?? null
+  const options = workflowOptions(store.hello?.workflowFeatures, summary?.researchOwner)
   const historical = viewed !== null && versionGraph === null
   const shown = versionGraph ?? (viewed && historical ? viewed.graph : graph)
-  const steps = [...(historical ? viewed.steps : liveRun?.steps ?? []), ...solo]
-  const displayedRun = viewed ?? liveRun
+  const active = liveRun && matchesCanvas(liveRun, selected, summary?.revision) ? liveRun : null
+  const displayedRun = viewed ?? active
+  const steps = versionGraph ? [] : historical ? viewed.steps : [...(active?.steps ?? []), ...solo]
   const review = summary?.runChange?.review
-  const reviewing = review?.phase === 'review_pending' && review.runId === displayedRun?.id
+  const phase = displayedRun?.research?.phase ?? (review?.runId === displayedRun?.id ? review?.phase : undefined)
+  const reviewing = phase === 'review_pending' || phase === 'reviewing'
+  const researchRun = displayedRun ?? runs.find((run) => matchesCanvas(run, selected, summary?.revision))
   const live = reviewing || (!!displayedRun && (displayedRun.status === 'running' || displayedRun.status === 'approval'
     || displayedRun.status === 'stopping'))
   const screen: Screen = !selected ? 'workflows' : versionGraph || historical ? 'workflowRun' : 'workflowEditor'
@@ -166,6 +177,11 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   useEffect(() => {
+    setVersions([])
+    showCurrent()
+    setRunPage({ runs: [], hasMore: false })
+    setLiveRun(null)
+    runIdRef.current = null
     if (!selected) {
       setReady(false)
       sync(null, false)
@@ -176,9 +192,10 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     setViewed(null)
     setSolo([])
     setResearchOpen(false)
+    setStarting(false)
     setMaterial('')
     setAcceptance('')
-    researchRequest.current = null
+    pendingStart.current = null
     followRef.current = true
     void (async () => {
       try {
@@ -188,9 +205,10 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
         adopt(workflow)
         const page = await workflowRuns(client, selected, 20)
         if (cancel) return
-        setRuns(page.runs)
-        setHasMore(page.hasMore)
-        const open = page.runs.find((run) => run.status === 'running' || run.status === 'approval' || run.status === 'stopping')
+        setRunPage(page)
+        const review = workflow.runChange?.review
+        const open = page.runs.find((run) => matchesCanvas(run, selected, workflow.revision) && (run.status === 'running' || run.status === 'approval' || run.status === 'stopping'
+          || (review?.runId === run.id && (review.phase === 'review_pending' || review.phase === 'reviewing'))))
         if (open) {
           const { run } = await fetchWorkflowRun(client, open.id)
           if (cancel) return
@@ -216,12 +234,12 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
 
   useEffect(() => {
     const run = store.workflowRun
-    if (!run) return
+    if (!run || run.workflowId !== selected) return
     // The run opened from history is a snapshot. Keep that snapshot current, or Stop
     // leaves it on "Waiting 0s" after the host has already finished.
     setViewed((current) => (current?.id === run.id ? run : current))
     if (runIdRef.current && run.id !== runIdRef.current) return
-    setRuns((current) => upsertRun(current, run))
+    updateRun(run)
     if (!followRef.current) return
     runIdRef.current = run.id
     setLiveRun(run)
@@ -301,11 +319,13 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   const undo = () => {
+    if (versionGraph || viewed) return
     const previous = history.current.undo(structuredClone(graphRef.current))
     if (previous) restoreGraph(previous)
     noteHistory()
   }
   const redo = () => {
+    if (versionGraph || viewed) return
     const next = history.current.redo(structuredClone(graphRef.current))
     if (next) restoreGraph(next)
     noteHistory()
@@ -324,34 +344,49 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   const run = async (fromNodeId?: string, submitResearch = false) => {
-    if (!selected || await settle() !== 'ok') return
-    if (summary?.researchOwner && !summary.enabled) {
-      setNotice('请先启用研究路径')
+    if (!selected || !ready || versionGraph || launching.current === selected) return
+    if (summary && !summary.enabled) {
+      setNotice('请先启用工作流')
       return
     }
     if (summary?.researchOwner && !submitResearch) {
       setResearchOpen(true)
       return
     }
+    launching.current = selected
+    setStarting(true)
     try {
+      if (await settle() !== 'ok' || selection.current !== selected || !saver.current) return
+      const revision = saver.current.revision
       const client = await store.ready()
+      if (selection.current !== selected) return
+      const key = JSON.stringify([selected, revision, fromNodeId, summary?.researchOwner, summary?.title])
+      if (pendingStart.current?.key !== key) pendingStart.current = { key, requestId: crypto.randomUUID() }
+      const { requestId } = pendingStart.current
       const { run: started } = summary?.researchOwner
         ? await client.call<{ run: RunDetail }>('startResearchRun', {
-            id: selected, owner: summary.researchOwner, revision: saver.current?.revision ?? summary.revision,
+            id: selected, owner: summary.researchOwner, revision,
             title: summary.title, input: material.trim(), acceptance: acceptance.trim(),
-            requestId: researchRequest.current ??= crypto.randomUUID(),
+            requestId,
           })
-        : await startWorkflowRun(client, selected, crypto.randomUUID(), fromNodeId)
-      researchRequest.current = null
+        : await startWorkflowRun(client, selected, requestId, revision, fromNodeId)
+      if (selection.current !== selected || pendingStart.current?.requestId !== requestId) return
+      if (!started?.id || !matchesCanvas(started, selected, revision)) throw new Error('没有收到所选版本的运行记录')
+      pendingStart.current = null
       setNotice(null)
       runIdRef.current = started.id
       followRef.current = true
       setViewed(null)
       setLiveRun(started)
-      setRuns((current) => upsertRun(current, started))
+      updateRun(started)
       sync(selected, dirtyRef.current)
     } catch (error) {
-      if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+      if (selection.current === selected && !store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      if (launching.current === selected) {
+        launching.current = null
+        setStarting(false)
+      }
     }
   }
 
@@ -375,11 +410,13 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       {chrome || !selected ? (
       <WorkflowHud
         title={summary?.title ?? ''}
+        researchRunId={ready && !previewId && researchRun?.source === 'research' ? researchRun.id : undefined}
         researchState={ready && !previewId && !historical && (!live || reviewing) ? researchLabel(summary, graph) : undefined}
         enabled={summary?.enabled ?? true}
         graph={ready ? shown : null}
         steps={[...stepMap.values()]}
         live={live}
+        starting={starting}
         runs={runs}
         hasMore={hasMore}
         followLive={viewed === null}
@@ -390,8 +427,8 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
         pinned={pinned}
         notice={notice}
         scripted={source === 'script'}
-        canUndo={undoable.undo}
-        canRedo={undoable.redo}
+        canUndo={!versionGraph && !historical && undoable.undo}
+        canRedo={!versionGraph && !historical && undoable.redo}
         onUndo={undo}
         onRedo={redo}
         onRename={() => { setName(summary?.title ?? ''); setRenaming(true) }}
@@ -401,14 +438,14 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
         onEnabled={(enabled) => void toggle(enabled)}
         onRun={() => void run()}
         onStop={() => void stop()}
-        onLatest={() => { followRef.current = true; runIdRef.current = null; setViewed(null); sync(selected, dirtyRef.current) }}
+        onLatest={() => { showCurrent(); followRef.current = true; runIdRef.current = null; setViewed(null); sync(selected, dirtyRef.current) }}
         onRunOpen={(id) => void showRun(id)}
         onOlder={() => void older()}
         onLoadVersions={() => void loadVersions()}
         onPreview={(version) => void preview(version)}
         onShowCurrent={showCurrent}
         onRestore={() => void restore()}
-        onScript={() => { void openScript() }}
+        onScript={options.script ? () => void openScript() : undefined}
         onShowHistory={() => void refreshRuns()}
       />
       ) : null}
@@ -426,7 +463,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           onRedo={redo}
           onRun={() => void run()}
           onRunFrom={(nodeId) => void run(nodeId)}
-          onRunStep={summary?.researchOwner ? undefined : (nodeId) => void step(nodeId)}
+          onRunStep={options.singleStep ? (nodeId) => void step(nodeId) : undefined}
           onRetry={(stepId) => void retry(stepId)}
           onDecide={(stepId, approved) => void decide(stepId, approved)}
           onStopStep={(stepId) => void haltStep(stepId)}
@@ -465,9 +502,9 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
         onClose={() => setResearchOpen(false)}>
         <VStack gap={8}>
           <textarea data-autofocus className="workflow-input" rows={5} value={material} aria-label="本轮材料"
-            placeholder="本轮要研究的内容和原始材料" onChange={(e) => { setMaterial(e.target.value); researchRequest.current = null }} />
+            placeholder="本轮要研究的内容和原始材料" onChange={(e) => { setMaterial(e.target.value); pendingStart.current = null }} />
           <input className="workflow-input" value={acceptance} aria-label="验收标准" placeholder="需要核对哪些事实？"
-            onChange={(e) => { setAcceptance(e.target.value); researchRequest.current = null }} />
+            onChange={(e) => { setAcceptance(e.target.value); pendingStart.current = null }} />
         </VStack>
       </Dialog>
       <Dialog open={renaming} title="Rename" actions={[{ title: 'Rename', action: () => void rename() }]} onClose={() => setRenaming(false)}>
@@ -570,18 +607,18 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   async function showRun(id: string) {
+    const request = ++viewRequest.current
     try {
       const { run: detail } = await fetchWorkflowRun(await store.ready(), id)
-      setVersionGraph(null)
-      setPreviewId(null)
-      previewRef.current = null
+      if (selection.current !== selected || request !== viewRequest.current) return
+      showCurrent()
       const open = detail.status === 'running' || detail.status === 'approval' || detail.status === 'stopping'
-      if (open) {
+      if (open && matchesCanvas(detail, selected, saver.current?.revision)) {
         followRef.current = true
         runIdRef.current = detail.id
         setViewed(null)
         setLiveRun(detail)
-        setRuns((current) => upsertRun(current, detail))
+        updateRun(detail)
       } else {
         followRef.current = false
         runIdRef.current = detail.id
@@ -594,25 +631,33 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   async function older() {
-    const last = runs[runs.length - 1]
-    if (!selected || !last) return
-    const page = await workflowRuns(await store.ready(), selected, 20, { startedAt: last.startedAt, id: last.id })
-    setRuns((current) => [...current, ...page.runs])
-    setHasMore(page.hasMore)
+    const last = runs.at(-1)
+    if (!selected || !last || !hasMore || loadingOlder.current) return
+    loadingOlder.current = true
+    try {
+      const page = await workflowRuns(await store.ready(), selected, 20, { startedAt: last.startedAt, id: last.id })
+      if (selection.current === selected) setRunPage((current) => mergeRunPage(current, page, true))
+    } catch (error) {
+      if (selection.current === selected && !store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      loadingOlder.current = false
+    }
   }
 
   async function loadVersions() {
-    if (!selected) return
+    if (!selected || await settle() !== 'ok' || selection.current !== selected) return
     try {
       const { versions: next } = await workflowVersions(await store.ready(), selected)
-      setVersions(next)
+      if (selection.current === selected) setVersions(next)
     } catch (error) {
       if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
     }
   }
 
   async function preview(version: WorkflowVersion) {
-    if (!selected) return
+    if (!selected || restoring.current) return
+    const request = ++viewRequest.current
+    if (await settle() !== 'ok' || selection.current !== selected) return
     let snapshot
     try {
       ;({ graph: snapshot } = await workflowVersion(await store.ready(), selected, version.id))
@@ -620,14 +665,19 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
       return
     }
+    if (selection.current !== selected || request !== viewRequest.current || dirtyRef.current) return
     previewRef.current = version
     setPreviewId(version.id)
+    followRef.current = true
+    runIdRef.current = active?.id ?? null
     setViewed(null)
+    sync(selected, false)
     setVersionGraph(snapshot)
     setVersionLabelText(tr('Version {revision} · Saved {time}').replaceAll('{revision}', String(version.revision)).replaceAll('{time}', new Date(version.createdAt).toLocaleString()))
   }
 
   function showCurrent() {
+    viewRequest.current++
     previewRef.current = null
     setPreviewId(null)
     setVersionGraph(null)
@@ -636,10 +686,21 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
 
   async function restore() {
     const version = previewRef.current
-    if (!selected || !version) return
-    const { workflow } = await restoreWorkflowVersion(await store.ready(), selected, version.id)
-    adopt(workflow)
-    setNotice(null)
+    const current = saver.current
+    if (!selected || !version || !current || restoring.current || dirtyRef.current) return
+    restoring.current = true
+    try {
+      const result = await restoreWorkflowVersion(await store.ready(), selected, version.id, current.revision)
+      if (selection.current !== selected || dirtyRef.current) return
+      adopt(result.workflow)
+      setVersions([])
+      setSolo([])
+      setNotice(result.ok ? null : 'This workflow was edited somewhere else')
+    } catch (error) {
+      if (selection.current === selected && !store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      restoring.current = false
+    }
   }
 
   async function step(nodeId: string) {
@@ -676,7 +737,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   }
 
   async function stop() {
-    const id = viewed?.id ?? liveRun?.id
+    const id = displayedRun?.id
     if (!id) return
     await stopWorkflowRun(await store.ready(), id)
     await adoptRun(id)
@@ -686,20 +747,19 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     const { run } = await fetchWorkflowRun(await store.ready(), id)
     setLiveRun((current) => (current?.id === id ? run : current))
     setViewed((current) => (current?.id === id ? run : current))
-    setRuns((current) => upsertRun(current, run))
+    updateRun(run)
     const open = run.status === 'running' || run.status === 'approval' || run.status === 'stopping'
     if (!open) setSolo((current) => current.filter((step) => !run.steps.some((item) => item.nodeId === step.nodeId)))
   }
 
   async function refreshRuns() {
     if (!selected) return
-    const page = await workflowRuns(await store.ready(), selected, 20)
-    setRuns((current) => {
-      const byId = new Map(page.runs.map((run) => [run.id, run]))
-      for (const run of current) if (!byId.has(run.id)) byId.set(run.id, run)
-      return [...byId.values()].sort((a, b) => b.number - a.number)
-    })
-    setHasMore(page.hasMore)
+    try {
+      const page = await workflowRuns(await store.ready(), selected, 20)
+      if (selection.current === selected) setRunPage((current) => mergeRunPage(current, page))
+    } catch (error) {
+      if (selection.current === selected && !store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    }
   }
 }
 
@@ -713,6 +773,7 @@ function runTone(status: string): 'text' | 'added' | 'danger' | 'attention' | 's
 
 function upsertRun(current: RunSummary[], run: RunSummary): RunSummary[] {
   const next = current.filter((item) => item.id !== run.id)
-  next.push({ id: run.id, number: run.number, source: run.source, status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, error: run.error })
-  return next.sort((a, b) => b.number - a.number)
+  next.push({ id: run.id, workflowId: run.workflowId, revision: run.revision, number: run.number, source: run.source,
+    status: run.status, startedAt: run.startedAt, endedAt: run.endedAt, error: run.error })
+  return next.sort((a, b) => b.startedAt - a.startedAt || b.number - a.number)
 }

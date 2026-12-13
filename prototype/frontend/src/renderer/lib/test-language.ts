@@ -1,4 +1,6 @@
 import type { TestContext } from 'node:test'
+// Renderer tests do not mount the app that normally loads the selected language.
+import '../../shared/l10n.ts'
 
 /** Give a test a known browser language and restore the host's actual navigator afterwards. */
 export function testLanguage(t: TestContext, language: string) {

@@ -1,6 +1,9 @@
 // The workflow graph the desktop canvas shares with the host. No React.
 // Host validate (host/src/workflows/graph.rs) is authoritative on save.
 
+import type { Hello } from '../../../shared/models.ts'
+import type { ResearchDetails } from '../../../shared/research.ts'
+
 export type NodeKind = 'trigger' | 'prompt' | 'agent' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
 export type PortType = 'text'
 export type Branch = 'yes' | 'no'
@@ -68,11 +71,21 @@ export interface WorkflowSummary {
   lastRun?: { number: number; status: string; endedAt?: number | null } | null
 }
 
+/** A research path can only use its approved owner, manual inputs and review output. */
+export function workflowOptions(features: Hello['workflowFeatures'], researchOwner?: string) {
+  const can = (feature: NonNullable<Hello['workflowFeatures']>[number]) => !researchOwner && !!features?.includes(feature)
+  return {
+    script: can('script'), singleStep: can('singleStep'), schedule: can('schedule'),
+    webhook: can('webhook'), chatOutput: can('chatOutput'), regex: !researchOwner,
+  }
+}
+
 export function researchLabel(summary: WorkflowSummary | null, graph: Graph): string | undefined {
   if (!summary?.researchOwner) return undefined
   const change = summary.runChange
   const phase = change?.review?.runId === change?.runId ? change?.review?.phase : undefined
-  if (phase === 'review_pending') return '复核中'
+  if (phase === 'review_pending' || phase === 'reviewing') return '复核中'
+  if (phase === 'review_failed') return '复核中断'
   if (phase === 'needs_revision') return '需修订'
   if (summary.verifiedRevision !== summary.revision) return '待验证'
   const arms = graph.edges.filter((edge) => edge.branch)
@@ -106,12 +119,34 @@ export interface WorkflowVersion {
 
 export interface RunSummary {
   id: string
+  workflowId: string
+  revision: number
   number: number
   source: string
   status: string
   startedAt: number
   endedAt?: number | null
   error?: string | null
+}
+
+/** Node identifiers can be reused by later edits. Only paint steps on their own revision. */
+export function matchesCanvas(run: RunSummary, workflowId: string | null, revision?: number) {
+  return run.workflowId === workflowId && run.revision === revision
+}
+
+export interface RunPage {
+  runs: RunSummary[]
+  hasMore: boolean
+}
+
+/** Refresh the head without losing the older pages or reviving a spent cursor. */
+export function mergeRunPage(current: RunPage, page: RunPage, older = false): RunPage {
+  const byId = new Map(current.runs.map((run) => [run.id, run]))
+  if (!older && !page.runs.some((row) => byId.has(row.id))) return page
+  for (const row of page.runs) if (!older || !byId.has(row.id)) byId.set(row.id, row)
+  const runs = [...byId.values()].sort((a, b) => b.startedAt - a.startedAt || b.number - a.number)
+  const hasMore = older || page.runs.at(-1)?.id === runs.at(-1)?.id ? page.hasMore : current.hasMore
+  return { runs, hasMore }
 }
 
 export interface WorkflowStep {
@@ -135,6 +170,7 @@ export interface WorkflowStep {
 }
 
 export interface RunDetail extends RunSummary {
+  research?: ResearchDetails | null
   graph: Graph
   steps: WorkflowStep[]
 }

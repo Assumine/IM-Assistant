@@ -5,7 +5,11 @@ from threading import Thread
 from uuid import uuid4
 
 from api_fields import ApiError, find, now, text_field
-from models import ModelInterrupted
+from models import ModelError, ModelInterrupted
+
+
+class ReviewUnavailable(Exception):
+    """The reviewer did not deliver a usable verdict. The workflow result is intact."""
 
 
 class ResearchHandoff(ModelInterrupted):
@@ -112,10 +116,13 @@ def _canvas(args, bot_id, build_plan):
     return {"nodes": nodes, "edges": edges, "strokes": []}
 
 
-def _record(task, text, role="assistant"):
+def _record(task, text, role="assistant", *, run_id=None):
     stamp = now()
     task["updatedAt"] = stamp
-    task["threadMessages"].append({"id": uuid4().hex, "role": role, "text": text, "createdAt": stamp})
+    entry = {"id": uuid4().hex, "role": role, "text": text, "createdAt": stamp}
+    if run_id:
+        entry["researchRunId"] = run_id
+    task["threadMessages"].append(entry)
 
 
 def _deny_tool(*_):
@@ -281,13 +288,15 @@ class Research:
                 "material": material, "modelId": model_id, "sourceKey": key, "signature": signature, "trial": trial,
                 "workflowId": workflow["id"], "revision": workflow["revision"], "phase": "planned",
             }
-            _record(task, f"目标 · {goal}\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(actions, 1))
-                    + f"\n验收 · {acceptance}\n{'试跑' if trial else '复用'} · {workflow['title']} v{workflow['revision']}")
             run, step = self.ws._reserve_workflow(data, workflow, plan, "research:" + uuid4().hex, task=task)
+            _record(task, f"目标 · {goal}\n" + "\n".join(f"{i}. {s}" for i, s in enumerate(actions, 1))
+                    + f"\n验收 · {acceptance}\n{'试跑' if trial else '复用'} · {workflow['title']} v{workflow['revision']}",
+                    run_id=run["id"])
             result = self.summary(task)
             if chat:
                 result["receipt"] = self.ws.append(db, chat["id"], "bot", f"已开始研究「{goal}」\n"
-                    + f"{'试跑' if trial else '复用'}「{workflow['title']}」，进度见任务列表。", bot_id, message["id"])
+                    + f"{'试跑' if trial else '复用'}「{workflow['title']}」", bot_id, message["id"],
+                    research_run_id=run["id"])
         if step:
             self.ws._start_workflow_execution(run["id"], step, plan)
         return result
@@ -297,6 +306,26 @@ class Research:
         info = info or task["research"]
         return {"taskId": task["id"], "workflowId": info["workflowId"], "runId": info["runId"],
                 "revision": info["revision"], "phase": info["phase"], "trial": info["trial"]}
+
+    def details(self, data, run):
+        """Project only this run. A later turn in the same Thread can have another audience."""
+        task = next((t for t in data["tasks"] if t["id"] == run.get("researchTaskId")), None)
+        if not task:
+            return None
+        for info in [task.get("research"), *task.get("researchHistory", [])]:
+            if info and info["runId"] == run["id"]:
+                detail = {key: info[key] for key in (
+                    "runId", "workflowId", "revision", "goal", "plan", "acceptance", "phase",
+                    "trial", "stepId", "review", "reviewAttempt",
+                ) if key in info}
+                detail["current"] = info is task.get("research")
+                if detail["current"] and info["phase"] in ("failed", "review_failed"):
+                    try:
+                        self.context(data, run)
+                    except ApiError:
+                        detail["current"] = False
+                return detail
+        return None
 
     def context(self, data, run):
         task = self.ws.find_thread(data, run["researchTaskId"])
@@ -333,7 +362,7 @@ class Research:
         status = run["status"]
         phase, state, text = {
             "running": ("executing", "working", f"正在执行 · {step['title']}"),
-            "approval": ("approval", "pending_approval", "等待人工审批 · 请打开工作流"),
+            "approval": ("approval", "pending_approval", "等待人工审批"),
             "stopped": ("stopped", "stopped", "研究已停止"),
             "failed": ("failed", "failed", run.get("error") or "执行失败"),
             "done": ("review_pending", "working", "等待研究复核"),
@@ -342,7 +371,9 @@ class Research:
         stamp = now()
         task.update(status=state, updatedAt=stamp, result=text,
                     endedAt=stamp if state in ("failed", "stopped") else None)
-        if status in ("failed", "approval", "stopped") or step["attempt"] > 1 and status == "running":
+        # The planning receipt owns the live approval control. A separate "waiting"
+        # message would remain in the transcript after the user has decided.
+        if status in ("failed", "stopped") or step["attempt"] > 1 and status == "running":
             _record(task, text, "system" if status == "failed" else "assistant")
         if status == "done":
             self._signal_review(data, run, phase)
@@ -373,8 +404,33 @@ class Research:
             if bot_id is None or task.get("bot_id") == bot_id:
                 self.stop(data, task)
 
+    def retry_review(self, run_id, payload):
+        attempt = payload.get("attempt")
+        if type(attempt) is not int or attempt < 1:
+            raise ApiError("请提供待重试的复核次数")
+        with self.ws.state(write=True) as (_, data):
+            run = find(data.get("workflowRuns", []), run_id, "研究运行")
+            if run["status"] != "done" or not run.get("researchTaskId"):
+                raise ApiError("没有可复核的研究结果", 409)
+            info = self.context(data, run)
+            task = self.ws.find_thread(data, run["researchTaskId"])
+            if (info["phase"] != "review_failed" or info.get("reviewAttempt") != attempt
+                    or task["status"] != "failed"):
+                raise ApiError("本轮复核状态已变化，请查看最新结果", 409)
+            info.update(phase="review_pending", reviewAttempt=attempt + 1)
+            info.pop("review", None)
+            task.update(status="working", result="等待研究复核", updatedAt=now(), endedAt=None)
+            self._signal_review(data, run, "review_pending")
+        self.start_review(run_id)
+        return {"runId": run_id, "attempt": attempt + 1}
+
     def start_review(self, run_id):
-        Thread(target=self.review, args=(run_id,), daemon=True, name=f"review-{run_id[:8]}").start()
+        try:
+            Thread(target=self.review, args=(run_id,), daemon=True, name=f"review-{run_id[:8]}").start()
+        except RuntimeError:
+            # A pending review is already durably reserved. Claim it on this
+            # caller after commit rather than leaving the task waiting forever.
+            self.review(run_id)
 
     def _assess(self, bot, info, run):
         plan = self.ws._workflow_plan(run["graph"], None)
@@ -408,10 +464,13 @@ class Research:
         try:
             review = json.loads(raw)
         except (TypeError, ValueError) as error:
-            raise ApiError("复核未返回有效 JSON，请检查复核记录") from error
+            raise ReviewUnavailable("复核模型未返回有效 JSON") from error
         if not isinstance(review, dict) or type(review.get("approved")) is not bool:
-            raise ApiError("复核结论缺少明确判定")
-        summary = text_field(review.get("summary"), "复核意见", 12000)
+            raise ReviewUnavailable("复核结论缺少明确判定")
+        try:
+            summary = text_field(review.get("summary"), "复核意见", 12000)
+        except ApiError as error:
+            raise ReviewUnavailable("复核结论缺少有效说明") from error
         quotes = review.get("evidence", [])
         evidence = [text_field(q, "证据", 2000) for q in quotes] if isinstance(quotes, list) else []
         if review["approved"] and (not evidence or any(q not in info["material"] for q in evidence)):
@@ -434,21 +493,37 @@ class Research:
                 self.stop(data, task)
                 return
             info["phase"] = "reviewing"
+            attempt = info.setdefault("reviewAttempt", 1)
+            self._signal_review(data, run, "reviewing")
             task.update(result="研究复核中", updatedAt=now())
             bot = find(data["bots"], task["bot_id"], "Bot")
+        unavailable = False
         try:
             review = self._assess(bot, info, run)
+        except (ApiError, ModelInterrupted) as error:
+            review = {"approved": False, "summary": str(error) or "复核未通过", "evidence": []}
         except Exception as error:
-            review = {"approved": False, "summary": str(error) or "复核失败", "evidence": []}
+            unavailable = True
+            reason = (str(error) if isinstance(error, ReviewUnavailable) else
+                      "复核模型请求失败" if isinstance(error, ModelError) else "复核服务未能完成本次检查")
+            review = {"approved": False, "summary": reason, "evidence": []}
         with self.ws.state(write=True) as (db, data):
             task = next((t for t in data["tasks"] if t["id"] == run["researchTaskId"]), None)
             info = task and task.get("research")
-            if not info or info["runId"] != run_id or info["phase"] != "reviewing":
+            if (not info or info["runId"] != run_id or info["phase"] != "reviewing"
+                    or info.get("reviewAttempt") != attempt):
                 return
             try:
                 self.context(data, run)
             except ApiError:
                 self.stop(data, task)
+                return
+            if unavailable:
+                info.update(review=review, phase="review_failed")
+                self._signal_review(data, run, "review_failed")
+                result = review["summary"] + "，执行结果已保存，可单独重试复核。"
+                task.update(status="failed", result=result, endedAt=now())
+                _record(task, result, "system")
                 return
             accepted = review["approved"]
             result = review["summary"] if accepted else "研究未通过复核 · " + review["summary"]

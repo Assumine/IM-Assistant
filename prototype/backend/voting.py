@@ -250,6 +250,17 @@ class VotingSession:
             changed = True
         return changed
 
+    def stop(self, now):
+        """Keep the accepted portion of the current stage without closing or tallying it."""
+        if self.d["status"] == "stopped":
+            return False
+        require(self.d["status"] != "complete", "投票已完成，不能停止", 409)
+        # Keep the token so provisional entry IDs remain stable. The terminal
+        # status rejects late workers and prevents any new claims or decisions.
+        self.d.update(stopped_stage={**self.stage(), "pending": []}, stopped_at=utc(now),
+                      status="stopped", deadline=None, working={})
+        return True
+
     def close_stage(self, now):
         actions = self.d["inputs"]
         phase = self.phase
@@ -450,6 +461,8 @@ class VotingSession:
     def stage(self):
         """Shared participation metadata, independent of any actor's answers."""
         status = self.d["status"]
+        if status == "stopped":
+            return self.d["stopped_stage"]
         mode = self.d["mode"]
         if status == "running":
             actors = self.actors()
@@ -476,7 +489,7 @@ class VotingSession:
     def summary(self):
         stage = self.stage()
         keys = ("id", "group_id", "topic", "phase", "mode", "status", "created_at",
-                "source_message_id", "initiator_bot_id", "revision")
+                "source_message_id", "initiator_bot_id", "revision", "stopped_at")
         data = {key: self.d[key] for key in keys if key in self.d}
         count = len(self.d["items"])
         if self.phase == "submission":
@@ -503,12 +516,17 @@ class VotingSession:
         """Operator-only snapshot. Keep both the in-flight view and individual votes out of prompts."""
         data = self.model_view()
         data["rounds"] = dict(self.d["rounds"])
-        if self.d["status"] == "running":
+        if self.d["status"] in ("running", "stopped"):
             preview = self.stage_content()
             if "items" in preview:
                 preview["items"] = list(preview["items"].values())
                 preview["submitted_item_count"] = len(preview["items"])
             data.update(preview)
+        if self.d["status"] == "stopped":
+            data["reports"] = [
+                {**report, "status": "stopped"} if report["status"] in ("pending", "awaiting_human") else report
+                for report in data["reports"]
+            ]
         data["rejections"] = list(self.d["rejections"])
         data["activity"] = self.activity(data["stage"])
         return data
@@ -522,6 +540,8 @@ class VotingSession:
                 state = "completed"
             elif failures >= 2:
                 state = "failed"
+            elif self.d["status"] == "stopped":
+                state = "stopped"
             elif started:
                 state = "retrying" if failures else "running"
             else:
@@ -609,8 +629,9 @@ class Voting:
             db.execute("""CREATE TABLE IF NOT EXISTS voting_sessions (
                 id TEXT PRIMARY KEY, group_id TEXT NOT NULL, status TEXT NOT NULL, payload TEXT NOT NULL
             )""")
-            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS voting_one_open_per_group
-                ON voting_sessions(group_id) WHERE status <> 'complete'""")
+            db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS voting_one_active_per_group
+                ON voting_sessions(group_id) WHERE status IN ('running', 'awaiting_human')""")
+            db.execute("DROP INDEX IF EXISTS voting_one_open_per_group")
             db.execute("""CREATE TABLE IF NOT EXISTS voting_permissions (
                 group_id TEXT NOT NULL, bot_id TEXT NOT NULL, PRIMARY KEY (group_id, bot_id)
             )""")
@@ -662,7 +683,7 @@ class Voting:
 
     @staticmethod
     def require_available(db, group_id):
-        require(not db.execute("SELECT 1 FROM voting_sessions WHERE group_id=? AND status <> 'complete'",
+        require(not db.execute("SELECT 1 FROM voting_sessions WHERE group_id=? AND status IN ('running', 'awaiting_human')",
                                (group_id,)).fetchone(), "本群已有进行中的投票", 409)
 
     @staticmethod
@@ -811,7 +832,7 @@ class Voting:
         try:
             with self.workspace.transaction() as db:
                 session = self.read(db, session_id)
-            if session.d.get("revision", 0) == after and session.d["status"] != "complete":
+            if session.d.get("revision", 0) == after and session.d["status"] in ("running", "awaiting_human"):
                 if not self.stopping.is_set() and not changed.wait(timeout):
                     return {"unchanged": True}
                 with self.workspace.transaction() as db:
@@ -827,7 +848,7 @@ class Voting:
 
     def export(self, session_id):
         result = self.get(session_id)
-        require(result["status"] == "complete", "投票结束后才能导出完整记录", 409)
+        require(result["status"] in ("complete", "stopped"), "投票结束后才能导出完整记录", 409)
         return result
 
     def list(self, group_id=None):
@@ -837,6 +858,18 @@ class Voting:
             else:
                 rows = db.execute("SELECT payload FROM voting_sessions WHERE group_id=? ORDER BY rowid DESC", (group_id,))
             return {"sessions": [VotingSession(json.loads(row[0])).summary() for row in rows]}
+
+    def stop(self, session_id, payload):
+        fields(payload, ())
+        with self.workspace.transaction(write=True) as db:
+            session = self.read(db, session_id)
+            changed = session.stop(time())
+            if changed:
+                self.save(db, session)
+        if changed:
+            self.notify(session_id, index=True)
+            self.signal.set()
+        return session.public()
 
     def decide(self, session_id, report_id, payload):
         fields(payload, ("violation",), ("reason",))
@@ -936,6 +969,14 @@ class Voting:
 
     def work(self, key, bot, prompt, deadline):
         try:
+            # A stop may have been committed after tick reserved this job but before
+            # its worker got scheduled. Do not send a model request for a stale claim.
+            session_id, token, actor = key
+            with self.workspace.transaction() as db:
+                current = self.read(db, session_id).d
+                if (self.stopping.is_set() or current["status"] != "running" or current["token"] != token
+                        or actor not in current.get("working", {}) or actor in current["inputs"]):
+                    return
             remaining = deadline - time()
             if remaining <= 0:
                 return

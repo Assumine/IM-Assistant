@@ -30,11 +30,14 @@ export const workflowVersions = (client: HostClient, id: string) => client.call<
 export const workflowVersion = (client: HostClient, id: string, versionId: string) =>
   client.call<{ graph: Graph }>('workflowVersion', { id, versionId })
 
-export const restoreWorkflowVersion = (client: HostClient, id: string, versionId: string) =>
-  client.call<{ workflow: WorkflowDetail }>('restoreWorkflowVersion', { id, versionId })
+export const restoreWorkflowVersion = (client: HostClient, id: string, versionId: string, baseRevision: number) =>
+  client.call<import('./save.ts').SaveResponse>('restoreWorkflowVersion', { id, versionId, baseRevision })
 
-export const startWorkflowRun = (client: HostClient, id: string, requestId: string, fromNodeId?: string) =>
-  client.call<{ run: RunDetail }>('startWorkflowRun', fromNodeId ? { id, requestId, fromNodeId } : { id, requestId })
+export const startWorkflowRun = (client: HostClient, id: string, requestId: string, revision: number, fromNodeId?: string) =>
+  client.call<{ run: RunDetail }>('startWorkflowRun', { id, requestId, revision, ...(fromNodeId ? { fromNodeId } : {}) })
+
+export const retryResearchReview = (client: HostClient, runId: string, attempt: number) =>
+  client.call('retryResearchReview', { runId, attempt })
 
 export const stopWorkflowRun = (client: HostClient, runId: string) => client.call('stopWorkflowRun', { runId })
 

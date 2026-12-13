@@ -57,7 +57,8 @@ test('Bot settings, Threads and manual research runs use the same local host and
     if (path === '/api/bots/a') return Response.json(state.bots[0])
     if (path === '/api/sync') return Response.json({ cursor: 0, state_version: '1', state: {
       ...state, bots: [{ ...state.bots[0], research_model_id: 'm', capabilities: ['research.manage'] }],
-      tasks: [{ id: 'manual', bot_id: 'a', conversation_id: null, action: 'thread', status: 'working' },
+      tasks: [{ id: 'manual', bot_id: 'a', conversation_id: null, action: 'thread', status: 'pending_approval',
+        research: { runId: 'run', phase: 'approval', stepId: 'ask' } },
         { id: 'group', bot_id: 'a', conversation_id: 'other', action: 'thread', status: 'working' }],
     } })
     if (path === '/api/threads') return Response.json({ botId: 'a', taskId: 'manual' })
@@ -69,6 +70,11 @@ test('Bot settings, Threads and manual research runs use the same local host and
   assert.deepEqual(inputs[0], { model_id: 'm', research_enabled: true })
   assert.deepEqual(bot.capabilities, ['research.manage'])
   assert.deepEqual(bot.work.map((item) => item.id), ['manual'])
+  assert.equal(bot.status, 'idle')
+  assert.equal(bot.activity, '')
+  assert.equal(bot.dot, 'needsYou')
+  assert.equal(bot.work[0].status, 'needsYou')
+  assert.equal(bot.work[0].research.runId, 'run')
   const thread = await host.call('startThread', { botId: 'direct:a', text: '核对' })
   assert.equal(thread.botId, 'direct:a')
   const result = await host.call('startResearchRun', {
@@ -78,6 +84,34 @@ test('Bot settings, Threads and manual research runs use the same local host and
   assert.equal(inputs[2].tool, 'research_start')
   assert.equal(inputs[2].arguments.revision, 4)
   assert.equal(inputs[2].arguments.request_id, 'new-job')
+})
+
+test('a lost start response recovers the matching saved run without posting twice', async (t) => {
+  const host = new LocalHost('test')
+  const run = { id: 'saved', workflowId: 'one', requestId: 'mine', revision: 4, steps: [] }
+  const input = { id: 'one', requestId: 'mine', revision: 4, fromNodeId: 'a' }
+  const writes: unknown[] = []
+  let reads = 0
+  let stale = false
+  t.mock.method(globalThis, 'fetch', async (url: string, options: RequestInit) => {
+    if (url.startsWith('/api/state?')) return Response.json({ bots: [], messages: [], tasks: [] })
+    if (url === '/api/workflows/one/runs' && options.method === 'POST') {
+      writes.push(JSON.parse(String(options.body)))
+      if (stale) return Response.json({ error: '版本已更新' }, { status: 409 })
+      throw new TypeError('connection lost')
+    }
+    if (url === '/api/workflows/one/runs?limit=20') {
+      reads++
+      return Response.json({ runs: [{ id: 'newer', requestId: 'other' }, run] })
+    }
+    if (url === '/api/workflow-runs/saved') return Response.json({ run })
+    throw Error('Unexpected request ' + url)
+  })
+  assert.deepEqual(await host.call('startWorkflowRun', input), { run })
+  assert.deepEqual(writes, [{ requestId: 'mine', revision: 4, fromNodeId: 'a' }])
+  stale = true
+  await assert.rejects(host.call('startWorkflowRun', { ...input, requestId: 'next' }), /版本已更新/)
+  assert.equal(reads, 1)
 })
 
 test('sandbox files stay scoped to the chosen Bot and review sends only the original digest', async (t) => {

@@ -151,16 +151,77 @@ class ResearchTests(unittest.TestCase):
             self.tool("research_start", request("new", workflow_id=workflow["id"], revision=1))
 
     def test_unverified_results_cannot_publish(self):
-        for i, review in enumerate(["ok", accepted("不存在的证据"), '{"approved":false,"summary":"需要补查"}']):
+        for i, review in enumerate(["ok", '{"approved":true}', accepted("不存在的证据"),
+                                    '{"approved":false,"summary":"需要补查"}']):
             self.respond.side_effect = ["answer", review]
             job = self.tool("research_start", request(str(i)))
-            self.assertEqual(self.task(job)["research"]["phase"], "needs_revision")
+            self.assertEqual(self.task(job)["research"]["phase"], "review_failed" if i < 2 else "needs_revision")
+            if i >= 2:
+                with self.assertRaises(ApiError) as conflict:
+                    self.ws.retry_research_review(job["runId"], {"attempt": 1})
+                self.assertEqual(conflict.exception.status, 409)
         self.assertFalse(any(path["verified"] for path in self.tool("research_paths")["paths"]))
+
+    def test_review_retry_keeps_the_original_execution_and_rejects_duplicate_attempts(self):
+        self.respond.side_effect = ["23 箱", ModelError("sensitive error"), "invalid verdict", accepted()]
+        self.ws.research.start_review = self.ws.research.review
+        job = self.tool("research_start", request(path=fork()))
+        run_id = job["runId"]
+        first = self.ws.get_workflow_run(run_id, {})["run"]
+        self.assertEqual(first["research"]["phase"], "review_failed")
+        self.assertEqual(first["research"]["reviewAttempt"], 1)
+        self.assertNotIn("sensitive error", str(self.task(job)))
+        self.assertNotIn("signature", first["research"])
+        self.assertNotIn("material", first["research"])
+        self.assertNotIn("research", self.ws.list_workflow_runs(job["workflowId"], {})["runs"][0])
+        with self.assertRaises(ApiError):
+            self.ws.retry_research_review(run_id, {"attempt": True})
+        def retry(_):
+            try:
+                return self.ws.retry_research_review(run_id, {"attempt": 1})["attempt"]
+            except ApiError as exc:
+                return exc.status
+        with ThreadPoolExecutor(3) as pool:
+            self.assertEqual(sorted(pool.map(retry, range(3))), [2, 409, 409])
+        self.assertEqual(self.task(job)["research"]["phase"], "review_failed")
+        self.assertEqual(self.task(job)["research"]["reviewAttempt"], 2)
+        self.ws.retry_research_review(run_id, {"attempt": 2})
+        last = self.ws.get_workflow_run(run_id, {})["run"]
+        self.assertEqual(last["research"]["phase"], "completed")
+        self.assertEqual(last["research"]["review"]["evidence"], ["23 箱"])
+        self.assertEqual(last["steps"], first["steps"])
+        self.assertEqual(len(self.ws.list_workflow_runs(job["workflowId"], {})["runs"]), 1)
+        self.assertEqual(self.respond.call_count, 4)
+        self.assertEqual(sum("[研究执行]" in call.kwargs["instructions_extra"] for call in self.respond.call_args_list), 1)
+        self.assertEqual([m["researchRunId"] for m in self.task(job)["threadMessages"] if "researchRunId" in m], [run_id])
+        with self.assertRaises(ApiError):
+            self.ws.retry_research_review(run_id, {"attempt": 3})
+
+    def test_review_retry_requires_current_authorization_and_matching_thread_turn(self):
+        self.respond.side_effect = ["23 箱", ModelError("offline")]
+        job = self.tool("research_start", request())
+        self.ws.update_bot("planner", {"research_enabled": False})
+        with self.assertRaises(ApiError) as denied:
+            self.ws.retry_research_review(job["runId"], {"attempt": 1})
+        self.assertEqual(denied.exception.status, 403)
+        self.ws.update_bot("planner", {"research_enabled": True})
+        self.ws._start_thread_worker = self.ws._run_thread
+        self.respond.side_effect = ["新的私有答复"]
+        self.ws.send_thread_message(job["taskId"], {"text": "另一轮的私有问题"})
+        with self.assertRaises(ApiError) as stale:
+            self.ws.retry_research_review(job["runId"], {"attempt": 1})
+        self.assertEqual(stale.exception.status, 409)
+        detail = self.ws.get_workflow_run(job["runId"], {})["run"]["research"]
+        self.assertEqual(detail["phase"], "review_failed")
+        self.assertNotIn("私有", str(detail))
+        self.assertEqual(self.respond.call_count, 3)
 
     def test_approval_only_by_user_and_revocation_invalidates_continuation(self):
         result = self.tool("research_start", request(path=approval()))
         task = self.task(result)
         self.assertEqual(task["status"], "pending_approval")
+        self.assertEqual([m["researchRunId"] for m in task["threadMessages"] if "researchRunId" in m], [result["runId"]])
+        self.assertNotIn("等待人工审批", [m["text"] for m in task["threadMessages"]])
         step = task["research"]["stepId"]
         with self.assertRaises(ApiError):
             self.tool("workflows_decide_step", {"step_id": step, "approved": True})
@@ -254,6 +315,8 @@ class ResearchTests(unittest.TestCase):
         self.assertEqual(self.respond.call_count, 3)
         meta = self.ws.snapshot(compact=True)["tasks"][0]["research"]
         self.assertEqual(meta["phase"], "completed")
+        self.assertEqual(meta["runId"], messages[0]["researchRunId"])
+        self.assertNotIn("researchRunId", messages[1])
         self.assertNotIn("material", meta)
 
     def test_user_thread_is_adopted_and_not_nested(self):

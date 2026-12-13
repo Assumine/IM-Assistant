@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { isGroup } from '@shared/models'
 import { BotAvatar } from '../../components/Avatar'
-import { ChipChoice, ChoicePicker, IconButton, SegmentedChoice } from '../../components/Controls'
+import { Button, ChipChoice, ChoicePicker, IconButton, SegmentedChoice } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
 import { Dialog } from '../../components/Overlay'
 import { HStack, VStack } from '../../components/Stack'
@@ -9,30 +9,47 @@ import { Text } from '../../components/Text'
 import { useTr } from '../../lib/use-language'
 import { useStore } from '../../store/context'
 import { fetchWorkflow, rotateWorkflowWebhook } from './api'
-import { NOTE_TONES, SHAPES, fieldString, workflowBotId, type Node } from './workflow'
+import { NOTE_TONES, SHAPES, fieldString, workflowBotId, workflowOptions, type Node } from './workflow'
 import { RoutineScheduleFields } from '../routines/RoutineScheduleFields'
 import { errorText, type RoutineScheduleDraft, type RoutineSchedulePreview } from '../routines/routine'
 import { currentZone } from '../routines/time-zones'
 
 export function WorkflowFields({ node, readOnly, onChange }: { node: Node; readOnly: boolean; onChange: (node: Node) => void }) {
   const tr = useTr()
+  const store = useStore()
+  const owner = store.workflowDetail?.researchOwner
+  const options = workflowOptions(store.hello?.workflowFeatures, owner)
   const patch = (fields: Node['fields'], schedule?: Node['schedule']) => {
     if (readOnly) return
     onChange({ ...node, fields: { ...node.fields, ...fields }, ...(schedule !== undefined ? { schedule } : {}) })
   }
   switch (node.kind) {
     case 'trigger':
-      return <TriggerFields node={node} readOnly={readOnly} patch={patch} onChange={onChange} />
+      if (!options.schedule && !options.webhook) {
+        if (node.fields.trigger && node.fields.trigger !== 'manual') {
+          return readOnly ? <Text size="caption">{fieldString(node.fields, 'trigger')}</Text>
+            : <Button kind="secondary" onClick={() => patch({ trigger: 'manual', timezone: '' }, null)}>改用手动触发</Button>
+        }
+        return <Text size="callout" tone="secondary">{tr('Manual')}</Text>
+      }
+      return <TriggerFields options={options} node={node} readOnly={readOnly} patch={patch} onChange={onChange} />
     case 'prompt':
       return <Area label="Prompt" placeholder="Write a prompt" value={fieldString(node.fields, 'text')} readOnly={readOnly} onChange={(text) => patch({ text })} />
     case 'agent':
-      return <AgentFields node={node} readOnly={readOnly} patch={patch} />
+      return <AgentFields owner={owner} node={node} readOnly={readOnly} patch={patch} />
     case 'condition':
-      return <ConditionFields node={node} readOnly={readOnly} patch={patch} />
+      return <ConditionFields allowRegex={options.regex} node={node} readOnly={readOnly} patch={patch} />
     case 'approval':
       return <Area label="Question" value={fieldString(node.fields, 'question')} placeholder="Approve this step?" readOnly={readOnly} onChange={(question) => patch({ question })} />
     case 'output':
-      return <OutputFields node={node} patch={patch} />
+      if (!options.chatOutput) {
+        if (node.fields.target && node.fields.target !== 'notify') {
+          return readOnly ? <Text size="caption">{fieldString(node.fields, 'target')}</Text>
+            : <Button kind="secondary" onClick={() => patch({ target: 'notify', botId: '' })}>{owner ? '改为交回复核' : '改为保存结果'}</Button>
+        }
+        return <Text size="callout" tone="secondary">{owner ? '交回复核' : '保存至运行记录'}</Text>
+      }
+      return <OutputFields node={node} readOnly={readOnly} patch={patch} />
     case 'text':
       return <Area label="Text" value={fieldString(node.fields, 'text')} readOnly={readOnly} onChange={(text) => patch({ text })} />
     case 'note':
@@ -70,21 +87,22 @@ function Tones({ value, readOnly, onChange }: { value: string; readOnly: boolean
   )
 }
 
-function TriggerFields({ node, readOnly, patch, onChange }: { node: Node; readOnly: boolean; patch: (fields: Node['fields'], schedule?: Node['schedule']) => void; onChange: (node: Node) => void }) {
+function TriggerFields({ node, readOnly, patch, onChange, options }: { options: ReturnType<typeof workflowOptions>; node: Node; readOnly: boolean; patch: (fields: Node['fields'], schedule?: Node['schedule']) => void; onChange: (node: Node) => void }) {
   const kind = fieldString(node.fields, 'trigger') || 'manual'
   return (
     <VStack gap={8}>
       <SegmentedChoice
         selection={kind}
-        options={[{ id: 'manual', label: 'Manual' }, { id: 'schedule', label: 'Schedule' }, { id: 'webhook', label: 'Webhook' }]}
+        options={[{ id: 'manual', label: 'Manual' }, ...(options.schedule ? [{ id: 'schedule', label: 'Schedule' }] : []),
+          ...(options.webhook ? [{ id: 'webhook', label: 'Webhook' }] : [])]}
         onChange={(trigger) => {
           if (readOnly) return
           if (trigger === 'schedule') onChange({ ...node, fields: { ...node.fields, trigger } })
           else patch({ trigger, timezone: '' }, null)
         }}
       />
-      {kind === 'schedule' ? <ScheduleFields node={node} readOnly={readOnly} onChange={onChange} /> : null}
-      {kind === 'webhook' ? <WebhookFields node={node} /> : null}
+      {kind === 'schedule' && options.schedule && !readOnly ? <ScheduleFields node={node} readOnly={readOnly} onChange={onChange} /> : null}
+      {kind === 'webhook' && options.webhook && !readOnly ? <WebhookFields node={node} /> : null}
     </VStack>
   )
 }
@@ -220,10 +238,11 @@ function WebhookFields({ node }: { node: Node }) {
   )
 }
 
-function AgentFields({ node, readOnly, patch }: { node: Node; readOnly: boolean; patch: (fields: Node['fields']) => void }) {
+function AgentFields({ node, owner, readOnly, patch }: { owner?: string; node: Node; readOnly: boolean; patch: (fields: Node['fields']) => void }) {
   const tr = useTr()
   const store = useStore()
-  const bots = [...store.bots.values()].filter((bot) => !isGroup(bot))
+  const ownerId = owner && workflowBotId(owner, (id) => store.bots.has(id))
+  const bots = [...store.bots.values()].filter((bot) => !isGroup(bot) && (!ownerId || bot.id === ownerId))
   const botId = workflowBotId(fieldString(node.fields, 'botId'), (id) => store.bots.has(id))
   const bot = bots.find((item) => item.id === botId)
   const model = bot?.model || (bot ? store.backendName(bot.backend) : '')
@@ -233,7 +252,7 @@ function AgentFields({ node, readOnly, patch }: { node: Node; readOnly: boolean;
       <HStack className="workflow-agent-row" gap={6} shrink>
         <ChoicePicker
           selection={botId}
-          disabled={readOnly}
+          disabled={readOnly || (!!ownerId && botId === ownerId)}
           options={bots.map((item) => ({ id: item.id, label: item.name, leading: <BotAvatar bot={item} size={16} animated={false} /> }))}
           onChange={(id) => patch({ botId: id })}
         />
@@ -244,7 +263,7 @@ function AgentFields({ node, readOnly, patch }: { node: Node; readOnly: boolean;
   )
 }
 
-function ConditionFields({ node, readOnly, patch }: { node: Node; readOnly: boolean; patch: (fields: Node['fields']) => void }) {
+function ConditionFields({ node, readOnly, allowRegex, patch }: { allowRegex: boolean; node: Node; readOnly: boolean; patch: (fields: Node['fields']) => void }) {
   const op = fieldString(node.fields, 'op') || 'contains'
   return (
     <VStack gap={8}>
@@ -254,7 +273,7 @@ function ConditionFields({ node, readOnly, patch }: { node: Node; readOnly: bool
         options={[
           { id: 'contains', label: 'Contains' },
           { id: 'equals', label: 'Equals' },
-          { id: 'regex', label: 'Regex' },
+          ...(allowRegex ? [{ id: 'regex', label: 'Regex' }] : []),
           { id: 'empty', label: 'Empty' },
         ]}
         onChange={(next) => patch({ op: next })}
@@ -264,7 +283,7 @@ function ConditionFields({ node, readOnly, patch }: { node: Node; readOnly: bool
   )
 }
 
-function OutputFields({ node, patch }: { node: Node; patch: (fields: Node['fields']) => void }) {
+function OutputFields({ node, readOnly, patch }: { readOnly: boolean; node: Node; patch: (fields: Node['fields']) => void }) {
   const store = useStore()
   const target = fieldString(node.fields, 'target') || 'notify'
   const bots = [...store.bots.values()].filter((bot) => !isGroup(bot))
@@ -272,6 +291,7 @@ function OutputFields({ node, patch }: { node: Node; patch: (fields: Node['field
     <VStack gap={8}>
       <ChoicePicker
         selection={target}
+        disabled={readOnly}
         fits
         options={[
           { id: 'notify', label: 'Notification', leading: <Icon name="bell" size={14} /> },
@@ -280,7 +300,7 @@ function OutputFields({ node, patch }: { node: Node; patch: (fields: Node['field
         onChange={(next) => patch({ target: next })}
       />
       {target === 'chat' ? (
-        <ChoicePicker selection={workflowBotId(fieldString(node.fields, 'botId'), (id) => store.bots.has(id))}
+        <ChoicePicker disabled={readOnly} selection={workflowBotId(fieldString(node.fields, 'botId'), (id) => store.bots.has(id))}
           options={bots.map((item) => ({ id: item.id, label: item.name }))} onChange={(botId) => patch({ botId })} />
       ) : null}
     </VStack>

@@ -15,7 +15,9 @@ export const VOTING_PHASES = [
 ] as const
 
 export type VotingPhase = typeof VOTING_PHASES[number]
-export type VotingStatus = 'running' | 'awaiting_human' | 'complete'
+export type VotingStatus = 'running' | 'awaiting_human' | 'complete' | 'stopped'
+
+export const voteEnded = (status: VotingStatus) => status === 'complete' || status === 'stopped'
 
 export const VOTING_PHASE_LABELS: Record<VotingPhase, string> = {
   submission: '提交结论',
@@ -45,7 +47,7 @@ export interface VotingProgress {
 
 /** Only accepted entries count towards completion. A dispatched request is distinct from a waiting one. */
 export interface VotingActivity {
-  state: 'queued' | 'running' | 'retrying' | 'completed' | 'failed'
+  state: 'queued' | 'running' | 'retrying' | 'completed' | 'failed' | 'stopped'
   attempt: number
   reason: string
   started_at: string
@@ -89,6 +91,7 @@ export interface VotingSession {
   result: VotingRecord | null
   phase_seconds?: number
   created_at?: string
+  stopped_at?: string
   /** The user message a Bot was authorized to turn into this group vote. */
   source_message_id: string | null
   /** The Bot that started this group vote; null for a user-started vote. */
@@ -123,7 +126,7 @@ const phaseOf = (value: unknown): VotingPhase =>
   typeof value === 'string' && (VOTING_PHASES as readonly string[]).includes(value) ? value as VotingPhase : 'submission'
 
 const statusOf = (value: unknown): VotingStatus =>
-  value === 'awaiting_human' || value === 'complete' ? value : 'running'
+  value === 'awaiting_human' || value === 'complete' || value === 'stopped' ? value : 'running'
 
 
 export type VotingPermissionStatus = 'pending' | 'approved' | 'rejected'
@@ -202,7 +205,7 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
   const activity = Object.fromEntries(Object.entries(asRecord(raw.activity)).flatMap(([id, value]) => {
     const row = asRecord(value)
     const state = row.state
-    if (state !== 'queued' && state !== 'running' && state !== 'retrying' && state !== 'completed' && state !== 'failed') return []
+    if (state !== 'queued' && state !== 'running' && state !== 'retrying' && state !== 'completed' && state !== 'failed' && state !== 'stopped') return []
     return [[id, {
       state, attempt: fieldNumber(row, 'attempt'), reason: fieldText(row, 'reason'),
       started_at: fieldText(row, 'started_at'), submitted_at: fieldText(row, 'submitted_at'),
@@ -247,6 +250,7 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     result,
     ...(typeof raw.phase_seconds === 'number' ? { phase_seconds: raw.phase_seconds } : {}),
     ...(typeof raw.created_at === 'string' ? { created_at: raw.created_at } : {}),
+    ...(typeof raw.stopped_at === 'string' ? { stopped_at: raw.stopped_at } : {}),
     source_message_id: fieldText(raw, 'source_message_id', 'sourceMessageId') || null,
     initiator_bot_id: fieldText(raw, 'initiator_bot_id', 'initiatorBotId') || null,
     submitted_item_count: fieldNumber(raw, 'submitted_item_count'),

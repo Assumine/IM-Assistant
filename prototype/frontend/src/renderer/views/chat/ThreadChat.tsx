@@ -82,8 +82,8 @@ export function ThreadChat({ bot, task, openChat }: { bot: Bot; task: WorkTask; 
   )
   // The card it waits on is the bot's chat's, maybe further back than the pages loaded: read back to it.
   useEffect(() => {
-    if (task.status === 'needsYou') void store.cardOf(bot.id, task.id).catch((e: unknown) => store.setError(e instanceof Error ? e.message : String(e)))
-  }, [store, bot.id, task.id, task.status])
+    if (task.status === 'needsYou' && !task.research) void store.cardOf(bot.id, task.id).catch((e: unknown) => store.setError(e instanceof Error ? e.message : String(e)))
+  }, [store, bot.id, task.id, task.status, task.research?.runId])
   const [artifactId, setArtifactId] = useState<string | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelFilled, setPanelFilled] = useState(false)
@@ -186,7 +186,7 @@ export function ThreadChat({ bot, task, openChat }: { bot: Bot; task: WorkTask; 
           row={row}
           working={<>
             {failed ? <ThreadReadFailed error={error} retry={retry} /> : null}
-            <WorkingTransition bot={working} visible={live} steps={steps} />
+            <WorkingTransition bot={working} visible={live && task.research?.phase !== 'approval'} steps={steps} />
           </>}
         />
         <div className="composer-dock" ref={dock}>

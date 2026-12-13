@@ -509,6 +509,8 @@ export type DecisionStatus = 'pending' | 'answered' | 'expired'
 export interface EntryData {
   /** File operations can be reviewed in place. The preview is never part of a chat entry. */
   sandboxRequest?: string
+  /** Supplied by the host on its receipt or the plan in the original task. */
+  researchRunId?: string
   /** Structured conversation data added to the existing team-tool notice. */
   botMessage?: BotMessage
   /** notice: the agent summarized its context; kept out of the chat. */
@@ -872,6 +874,8 @@ export interface Hello {
   botExport?: boolean
   /** The host can store workflows. Missing means it cannot. */
   workflows?: boolean
+  /** Optional editor actions are advertised separately from basic graph storage and execution. */
+  workflowFeatures?: Array<'script' | 'singleStep' | 'schedule' | 'webhook' | 'chatOutput'>
   /** Bots have `projects` and `worktreeMode`, and `cwd` is always the bot's own folder. */
   projects?: boolean
   /** A new thread may name its place in a git project (`startThread` with `setup.place`). */

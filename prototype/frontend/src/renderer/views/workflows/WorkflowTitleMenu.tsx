@@ -43,10 +43,8 @@ export function WorkflowTitleMenu({ title, versions, previewId, pinned, onRename
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => {
-          setOpen((value) => {
-            if (!value) onLoadVersions()
-            return !value
-          })
+          if (!open) onLoadVersions()
+          setOpen(!open)
           setVersionsOpen(false)
         }}
       >
@@ -77,7 +75,7 @@ export function WorkflowTitleMenu({ title, versions, previewId, pinned, onRename
                       <button key={version.id} type="button" className="menu-row" role="menuitemradio" aria-checked={on} onClick={() => choose(() => onPreview(version))}>
                         <Mark on={on} />
                         <span className="menu-title with-detail beside">
-                          <span>{versionWhen(version.createdAt, language, system)}</span>
+                          <span>v{version.revision} · {versionWhen(version.createdAt, language, system)}</span>
                           <span className="menu-detail">{tr(versionKind(version.kind))}</span>
                         </span>
                       </button>

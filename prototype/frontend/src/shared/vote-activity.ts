@@ -1,7 +1,8 @@
 import { asRecord, fieldNumber, fieldText, phaseIndex, VOTING_PHASE_LABELS, type VotingPhase, type VotingSession } from './voting.ts'
 
 export const stageTitle = (session: VotingSession) =>
-  session.status === 'awaiting_human' ? '等待人工裁定'
+  session.status === 'stopped' ? (session.mode === 'report_votes' ? '停止于举报表决' : '停止于' + VOTING_PHASE_LABELS[session.phase])
+    : session.status === 'awaiting_human' ? '等待人工裁定'
     : session.mode === 'report_votes' ? '举报表决' : VOTING_PHASE_LABELS[session.phase]
 
 const working: Record<VotingPhase | 'report_votes', [string, string, string]> = {
@@ -130,10 +131,11 @@ export function actorProgress(session: VotingSession, id: string) {
   const failures = fieldNumber(stage.failures, id)
   const [action, glyph, motion] = working[session.mode === 'report_votes' ? 'report_votes' : phase]
   const state = !stage.actors.includes(id) ? 'skip' : stage.completed.includes(id) ? 'completed'
-    : failures >= 2 ? 'failed' : task?.state ?? 'queued'
+    : failures >= 2 ? 'failed' : session.status === 'stopped' ? 'stopped' : task?.state ?? 'queued'
   const active = session.status === 'running' && (state === 'running' || state === 'retrying')
   let details: Submitted
   if (state === 'completed') details = submission(session, id)
+  else if (state === 'stopped') details = { label: '已停止' }
   else if (state === 'failed') details = { label: '提交失败', summary: votingIssue(task?.reason || '两次提交未通过') }
   else if (state === 'skip') {
     const declared = asRecord(session.rounds[phase.slice(-1)]?.declarations)[id]
@@ -143,6 +145,6 @@ export function actorProgress(session: VotingSession, id: string) {
   } else if (active) details = { label: (state === 'retrying' ? '重试中 · ' : '正在') + action, summary: votingIssue(task?.reason || '') }
   else details = { label: failures ? '等待重试' : '排队中', summary: votingIssue(task?.reason || '') }
   const icon = state === 'completed' ? 'checkmark.circle.fill' : state === 'failed' ? 'exclamationmark.triangle'
-    : state === 'skip' ? 'minus.circle' : state === 'retrying' ? 'arrow.clockwise' : active ? glyph : 'clock'
+    : state === 'stopped' ? 'stop.circle' : state === 'skip' ? 'minus.circle' : state === 'retrying' ? 'arrow.clockwise' : active ? glyph : 'clock'
   return { state, icon, motion: active ? (state === 'retrying' ? 'retry' : motion) : '', ...details }
 }

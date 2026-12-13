@@ -1,4 +1,4 @@
-import type { VotingSession } from '../../shared/voting.ts'
+import { voteEnded, type VotingSession } from '../../shared/voting.ts'
 
 export type VoteSnapshot = { id: string; session?: VotingSession; error?: string }
 type Listener = (snapshot: VoteSnapshot) => void
@@ -35,13 +35,14 @@ export class VotingFeed {
   publish(session: VotingSession) {
     const watch = this.watches.get(session.id)
     const before = watch?.snapshot.session
-    if (!watch || before?.status === 'complete' || (before && before.revision > session.revision)) return
+    if (!watch || (before && (voteEnded(before.status) || before.revision > session.revision))) return
+    if (voteEnded(session.status)) clearTimeout(watch.retry)
     watch.snapshot = { id: session.id, session }
     for (const fn of watch.listeners) fn(watch.snapshot)
   }
 
   private active(watch: Watch) {
-    return this.watches.get(watch.snapshot.id) === watch && watch.snapshot.session?.status !== 'complete'
+    return this.watches.get(watch.snapshot.id) === watch && (!watch.snapshot.session || !voteEnded(watch.snapshot.session.status))
   }
 
   private async follow(watch: Watch) {

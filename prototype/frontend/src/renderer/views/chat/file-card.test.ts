@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict'
-import { test } from 'node:test'
+import { beforeEach, test } from 'node:test'
+import { testLanguage } from '../../lib/test-language.ts'
 import type { SharedFile } from '@shared/models'
 import type { DownloadState } from '../../store/file-downloads.ts'
 import { byteCount, cardActions, cardDetail, cardKeyAction, clickRunsFirstAction, clock } from './file-card.ts'
 import type { AudioSnapshot } from './shared-audio.ts'
+
+// The default copy is tested in English. A saved preference must override it.
+beforeEach((t) => testLanguage(t, 'en-US'))
 
 const file = (size: number): SharedFile => ({ id: 'f1', name: 'venue-floor-plan.pdf', size, sha256: 'a'.repeat(64) })
 const audio = (phase: AudioSnapshot['phase'], elapsed = 0, duration = 0): AudioSnapshot => ({ phase, elapsed, duration })

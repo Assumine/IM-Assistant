@@ -111,7 +111,11 @@ export function keepPlaces<G>(manual: readonly string[], shown: readonly string[
 export function sectionNames(bots: Iterable<{ section?: string }>): string[] {
   const names = new Set<string>()
   for (const bot of bots) if (bot.section) names.add(bot.section)
-  return [...names].sort((a, b) => a.localeCompare(b))
+  // Keep local alphabet order. When two labels differ only in case or accents,
+  // use the same tie-break on each device (Cafe before Café, work before Work).
+  const primary = new Intl.Collator(undefined, { sensitivity: 'base' })
+  const variants = new Intl.Collator('en', { caseFirst: 'lower' })
+  return [...names].sort((a, b) => primary.compare(a, b) || variants.compare(a, b))
 }
 
 /** The section a typed name names: trimmed of whitespace and control characters, null when nothing is left (iOS `RosterSection.name(typed:)`). */

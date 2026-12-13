@@ -20,7 +20,8 @@
 | GET /api/voting-sessions/pending | — | sessions 数组，只包含需要人工裁定的投票 |
 | GET /api/voting-sessions/{id} | 可选 after=上次收到的 revision | 当前投票快照，等待期间没有变化则返回 `{"unchanged":true}` |
 | POST /api/voting-sessions/{id}/reports/{report_id}/decision | violation 布尔值，可选 reason | 裁定后的快照 |
-| GET /api/voting-sessions/{id}/export | — | 结束后的完整 JSON 记录 |
+| POST /api/voting-sessions/{id}/stop | 空对象 `{}` | 停止运行中或待裁定的投票，返回已停止快照 |
+| GET /api/voting-sessions/{id}/export | — | 已完成或已停止的 JSON 记录 |
 
 发起示例
 
@@ -33,10 +34,11 @@
 ~~~
 
 - phase_seconds 默认 120 秒，范围 5 至 3600 秒。各提交阶段、举报窗口及各次三模型表决分别计时。提交收齐时提前封盘。到期后，迟到的模型结果不会写入。无效结构或模型出错时，在时限内至多重试一次。
-- 用户首次按 id 读取完整快照，随后用 `?after={revision}` 等待新版本。服务端在进度写入后通知所有等待者，最长等待 10 秒，期间不占用数据库事务。版本不同或投票已结束时立即返回当前快照。群聊卡片和详情共用一次读取，断线时保留上次进度，重连后读取最新快照。投票完成、隐藏页面或关闭最后一个视图后停止跟进。接口沿用现有网页登录授权。
-- status 取 running、awaiting_human 或 complete。deadline 为 UTC 时间或 null，progress 为当前阶段应参与人数与已完成人数。phase 为阶段标识。mode 为 report_votes 时，当前处于对应举报窗口内的三模型表决。pending_report_id 指向当前需要人类裁定的举报。
+- 用户首次按 id 读取完整快照，随后用 `?after={revision}` 等待新版本。服务端在进度写入后通知所有等待者，最长等待 10 秒，期间不占用数据库事务。版本不同或投票已结束时立即返回当前快照。群聊卡片和详情共用一次读取，断线时保留上次进度，重连后读取最新快照。投票完成或停止、隐藏页面或关闭最后一个视图后停止跟进。接口沿用现有网页登录授权。
+- 用户可在群聊卡片或详情中选择 **停止投票** 并确认。同一群可以立即发起下一场。停止时保存 `stopped_at` 和已提交内容，未结束阶段不结算，`result` 为 null。多次停止同一场不会重复结算，已完成的场次返回 409。模型端已收到的请求可能在之后结束，结果不会写回。群聊模型上下文不引用这场未完成的投票。
+- status 取 running、awaiting_human、complete 或 stopped。deadline 为 UTC 时间或 null，progress 为当前阶段应参与人数与已完成人数。phase 为阶段标识。mode 为 report_votes 时，当前处于对应举报窗口内的三模型表决。pending_report_id 指向当前需要人类裁定的举报。
 - stage 记录当前进度，包含 phase、mode、actors、completed、pending、failures 和 report_id。actors 是本阶段应参与的模型，completed 是已完成提交的模型，pending 是仍可提交或重试的模型，failures 记录失败次数。待人工裁定时 actors、completed 保留三名表决模型及其完成状态。列表接口也返回 stage。
-- 详情的 activity 按模型 ID 给出 queued、running、retrying、completed 或 failed，含尝试次数 attempt 及可用的 started_at、submitted_at、reason。界面只为执行中的模型显示对应动作。rejections 记录各阶段的失败与超时。接受的结论、表态、质疑、回应、陈述、举报和举报表决在提交后即可查看，阶段结束时保持相同条目 ID。
+- 详情的 activity 按模型 ID 给出 queued、running、retrying、completed、failed 或 stopped，含尝试次数 attempt 及可用的 started_at、submitted_at、reason。界面只为执行中的模型显示对应动作。rejections 记录各阶段的失败与超时。接受的结论、表态、质疑、回应、陈述、举报和举报表决在提交后即可查看，阶段结束时保持相同条目 ID。
 - phase 依次取 submission、abstention_1、ballot_1、challenge、challenge_review、reply、reply_review、campaign、campaign_review、abstention_2、ballot_2、complete。三个 review 阶段在相应内容公布后开放举报。四个模型在两轮之间各有一次举报机会。每个举报由被举报者以外的三名模型分别表决。
 - items 含所有已提交条目，包括零票条目。submitted_item_count 是提交总数。条目状态为 active、locked、removed 或 withdrawn，锁定条目带 locked_round。submissions 按模型 ID 记录五个槽位的条目 ID 或 null。rounds 以字符串 1、2 为键。declarations 公开显示 true 参与、false 弃权及 null 缺席。开票后公开 actual_voter_count、counts 和 abstentions。counts 按条目 ID 提供 self、external、total、v、round、consensus 和 common_priority。
 - 用户在投票期间可以查看逐人选票 submitted_ballots 和暂计票数 provisional_counts。暂计按提交顺序保留全部选择，不用于判定共识。封盘后 ballots 是实际计入的选票，若有外部票未计入，另保留原始 submitted_ballots 供核对。详情和终稿导出使用同一份记录。

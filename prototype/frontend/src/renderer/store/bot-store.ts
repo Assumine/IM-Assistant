@@ -232,6 +232,13 @@ export class BotStore extends BotSync {
     return normalizeVotingSessions(await this.withLink((client) => client.call<unknown>('pendingVotingSessions')))
   }
 
+  async stopVotingSession(sessionId: string) {
+    const response = await this.withLink((client) => client.call<unknown>('stopVotingSession', { sessionId }))
+    const session = normalizeVotingSession(response)
+    if (!session || session.id !== sessionId || session.status !== 'stopped') throw new Error('停止结果与投票记录不匹配')
+    this.votingFeed.publish(session)
+  }
+
   async exportVotingSession(sessionId: string): Promise<unknown> {
     return this.withLink((client) => client.call<unknown>('exportVotingSession', { sessionId }))
   }

@@ -9,10 +9,13 @@ import {
   graphFromOutline,
   loopEdges,
   makeNode,
+  matchesCanvas,
+  mergeRunPage,
   fixedHeight,
   nodeBox,
   nodeTitle,
   workflowBotId,
+  workflowOptions,
   splitJoinedInputs,
   outlineOf,
   ports,
@@ -36,6 +39,28 @@ function edge(from: string, to: string, branch?: 'yes' | 'no') {
 function graph(nodes: Node[], edges: Graph['edges'] = []): Graph {
   return { nodes, edges, strokes: [] }
 }
+
+test('only offered host actions are available and research always uses its fixed tool set', () => {
+  const basic = { script: false, singleStep: false, schedule: false, webhook: false, chatOutput: false, regex: true }
+  assert.deepEqual(workflowOptions(undefined), basic)
+  assert.deepEqual(workflowOptions(['script', 'webhook']), { ...basic, script: true, webhook: true })
+  assert.deepEqual(workflowOptions(['script', 'singleStep', 'schedule', 'webhook', 'chatOutput'], 'planner'),
+    { ...basic, regex: false })
+})
+
+test('refresh merges new runs without losing earlier pages or resurrecting an exhausted cursor', () => {
+  const item = (number: number, status = 'done') => ({ number, workflowId: 'w', revision: 1, id: String(number), startedAt: 8, source: 'manual', status })
+  assert.equal(matchesCanvas(item(3), 'w', 1), true)
+  assert.equal(matchesCanvas(item(3), 'w', 2), false)
+  assert.equal(matchesCanvas(item(3), 'another', 1), false)
+  const head = { runs: [item(3, 'running'), item(2)], hasMore: true }
+  const older = mergeRunPage(head, { runs: [item(2, 'running'), item(1)], hasMore: false }, true)
+  assert.deepEqual(older.runs, [...head.runs, item(1)])
+  const refreshed = mergeRunPage(older, { runs: [item(4), item(3)], hasMore: true })
+  assert.deepEqual(refreshed, { runs: [item(4), item(3), item(2), item(1)], hasMore: false })
+  const replaced = { runs: [item(10), item(9)], hasMore: true }
+  assert.deepEqual(mergeRunPage(refreshed, replaced), replaced)
+})
 
 test('research distinguishes the reviewed branches, revisions and review phase', () => {
   const path = graph([node('gate', 'condition'), node('a', 'agent'), node('b', 'agent')],

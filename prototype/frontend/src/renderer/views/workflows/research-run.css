@@ -1,0 +1,17 @@
+.research-step {
+  width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.research-step > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  list-style: none;
+}
+
+.research-step > summary::-webkit-details-marker { display: none; }
+.research-step[open] > summary { margin-bottom: 8px; }
+.research-step[open] > summary > :first-child { transform: rotate(90deg); }

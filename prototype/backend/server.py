@@ -65,6 +65,7 @@ VOTING_ROUTES = (
     ("GET", r"/api/voting-sessions/pending", "list"),
     ("GET", r"/api/voting-sessions/([\w-]+)", "get"),
     ("GET", r"/api/voting-sessions/([\w-]+)/export", "export"),
+    ("POST", r"/api/voting-sessions/([\w-]+)/stop", "stop"),
     ("POST", r"/api/voting-sessions/([\w-]+)/reports/([\w-]+)/decision", "decide"),
 )
 
@@ -105,12 +106,15 @@ ROUTES = (
     ("POST", r"/api/workflows/([\w-]+)/runs", "start_workflow_run"),
     ("GET", r"/api/workflows/([\w-]+)/runs", "list_workflow_runs"),
     ("POST", r"/api/workflow-runs/([\w-]+)/stop", "stop_workflow_run"),
+    ("POST", r"/api/workflow-runs/([\w-]+)/retry-review", "retry_research_review"),
     ("GET", r"/api/workflow-runs/([\w-]+)", "get_workflow_run"),
     ("POST", r"/api/workflow-steps/([\w-]+)/decision", "decide_workflow_step"),
     ("POST", r"/api/workflow-steps/([\w-]+)/retry", "retry_workflow_step"),
     ("POST", r"/api/workflow-steps/([\w-]+)/stop", "stop_workflow_step"),
     ("GET", r"/api/workflow-steps/([\w-]+)", "get_workflow_step"),
     ("GET", r"/api/workflows/([\w-]+)/versions", "workflow_versions"),
+    ("GET", r"/api/workflows/([\w-]+)/versions/([\w-]+)", "workflow_version"),
+    ("POST", r"/api/workflows/([\w-]+)/versions/([\w-]+)/restore", "restore_workflow_version"),
     ("POST", r"/api/groups/([\w-]+)/members", "invite"),
     ("POST", r"/api/conversations/([\w-]+)/messages", "send"),
     ("POST", r"/api/conversations/([\w-]+)/messages/([\w-]+)/cancel-send", "cancel_message_send"),
@@ -247,6 +251,8 @@ class LocalRequest(BaseHTTPRequestHandler):
             for method, pattern, action in ROUTES:
                 if self.command == method and (match := re.fullmatch(pattern, path)):
                     payload = self.read_payload(800_000 if action == "append_upload" else 100_000)
+                    if action == "list_workflow_runs":
+                        payload = self.workflow_run_query(url.query)
                     function = getattr(self.server.workspace, action)
                     arguments = match.groups()
                     if action not in {
@@ -266,6 +272,25 @@ class LocalRequest(BaseHTTPRequestHandler):
         except Exception as error:
             print(f"处理本机请求失败：{type(error).__name__}", file=sys.stderr)
             self.json_response({"error": "本地服务处理失败"}, 500)
+
+    @staticmethod
+    def workflow_run_query(query):
+        try:
+            params = parse_qs(query, keep_blank_values=True, strict_parsing=True, max_num_fields=3)
+        except ValueError as error:
+            raise ApiError("运行记录查询参数无效") from error
+        if (set(params) - {"limit", "beforeStartedAt", "beforeId"}
+                or any(len(values) != 1 for values in params.values())
+                or not re.fullmatch(r"[0-9]{1,3}", params.get("limit", ["20"])[0])):
+            raise ApiError("运行记录查询参数无效")
+        payload = {"limit": int(params.get("limit", ["20"])[0])}
+        if "beforeStartedAt" in params or "beforeId" in params:
+            stamp = params.get("beforeStartedAt", [""])[0]
+            key = params.get("beforeId", [""])[0]
+            if not re.fullmatch(r"[0-9]{1,16}", stamp) or not re.fullmatch(r"[\w-]{1,150}", key):
+                raise ApiError("运行记录游标无效")
+            payload["before"] = {"startedAt": int(stamp), "id": key}
+        return payload
 
     def sync_changes(self, query):
         try:

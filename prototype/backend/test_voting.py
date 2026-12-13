@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Lock
 from time import monotonic, sleep, time
+from unittest.mock import Mock
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
@@ -75,6 +76,11 @@ class VotingRulesTests(unittest.TestCase):
         self.assertEqual(live["submitted_ballots"]["a"], {"self_vote": a1, "external_votes": [b1, b2]})
         self.assertEqual(live["provisional_counts"][b1], {"total": 1, "self": False, "external": 1})
         self.assertNotIn("actual_voter_count", live)
+        interrupted = VotingSession(json.loads(json.dumps(self.session.d)))
+        interrupted.stop(self.now)
+        self.assertEqual(interrupted.public()["rounds"]["1"], live)
+        self.assertFalse(interrupted.advance(self.now + 3600))
+        self.assertIsNone(interrupted.public()["result"])
         self.assertNotIn("submitted_ballots", self.session.model_view()["rounds"]["1"])
         self.assertNotIn("submitted_ballots", self.session.prompt("b"))
         self.assertFalse(self.session.public()["rounds"]["1"]["declarations"]["d"])
@@ -302,6 +308,15 @@ class VotingRulesTests(unittest.TestCase):
         self.assertEqual(view["stage"]["completed"], ["a", "c", "d"])
         self.assertEqual(view["stage"]["pending"], [])
         self.assertEqual(view["progress"], {"expected": 3, "submitted": 3})
+        stopped = VotingSession(json.loads(json.dumps(self.session.d)))
+        self.assertTrue(stopped.stop(self.now))
+        archived = stopped.public()
+        self.assertEqual(archived["reports"][0]["status"], "stopped")
+        self.assertEqual(archived["reports"][0]["votes"], view["reports"][0]["votes"])
+        self.assertIsNone(archived["pending_report_id"])
+        self.assertEqual(archived["exits"], [])
+        with self.assertRaises(VoteError):
+            stopped.decide(view["pending_report_id"], True, "", self.now)
         legacy = VotingSession(json.loads(json.dumps(self.session.d)))
         legacy.d["inputs"] = {}
         self.assertEqual(legacy.public()["stage"]["completed"], ["a", "c", "d"])
@@ -474,6 +489,60 @@ class VotingRulesTests(unittest.TestCase):
 
 
 class VotingHTTPTests(unittest.TestCase):
+    def test_stop_preserves_partial_entries_and_immediately_releases_group(self):
+        with tempfile.TemporaryDirectory() as home:
+            root = Path(home)
+            ws = Workspace(root / "db", Models(root / "models.json"))
+            voting = ws.voting
+            first = VotingSession.create("room", "议题", BOTS, 120, time())
+            first.record("a", {"slots": ["保留这条提案"]}, time())
+            first.d["working"]["b"] = "now"
+            before = first.public()
+            key = before["id"]
+            with ws.transaction(write=True) as db:
+                db.execute("INSERT INTO voting_sessions VALUES (?, ?, ?, ?)",
+                           (key, "room", "running", json.dumps(first.d)))
+            marker = voting.index_revision
+            with running(LocalServer(0, ws, None)) as server:
+                url = server + "/api/voting-sessions/" + key
+                def stop():
+                    req = Request(url + "/stop", data=b"{}", headers={"Content-Type": "application/json"})
+                    with urlopen(req, timeout=3) as response:
+                        return json.load(response)
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    poll = pool.submit(voting.get, key, before["revision"], timeout=3)
+                    stopped = stop()
+                    self.assertEqual(poll.result(timeout=2), stopped)
+                self.assertNotEqual(marker, voting.index_revision)
+                self.assertEqual(stopped["status"], "stopped")
+                self.assertEqual(stopped["revision"], before["revision"] + 1)
+                self.assertEqual(stopped["items"], before["items"])
+                self.assertEqual(stopped["activity"]["b"]["state"], "stopped")
+                self.assertEqual(stopped["stage"]["pending"], [])
+                self.assertIsNone(stopped["result"])
+                self.assertIsNone(stopped["deadline"])
+                claim = (key, first.d["token"], "b")
+                ws.models.voting_action = Mock(return_value="{}")
+                voting.running_jobs.add(claim)
+                voting.work(claim, {}, {}, time() + 5)
+                self.assertNotIn(claim, voting.running_jobs)
+                ws.models.voting_action.assert_not_called()
+                voting.receive(claim, {"slots": ["迟到"]}, None)
+                voting.tick()
+                self.assertEqual(stop(), stopped)
+                self.assertEqual(voting.export(key), stopped)
+                with urlopen(url + "?after=" + str(stopped["revision"]), timeout=2) as response:
+                    self.assertEqual(json.load(response), stopped)
+            ws = Workspace(root / "db", Models(root / "models.json"))
+            self.assertEqual(ws.voting.get(key), stopped)
+            with ws.transaction(write=True) as db:
+                self.assertEqual(ws.voting_context(db, "room"), "")
+                ws.voting.require_available(db, "room")
+                second = ws.voting.insert_session(db, "room", "下一场", BOTS, 60, {bot["id"]: bot for bot in BOTS})
+                with self.assertRaises(VoteError):
+                    ws.voting.require_available(db, "room")
+                self.assertNotEqual(second["id"], key)
+
     def test_observers_receive_committed_updates_without_holding_a_database_lock(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)

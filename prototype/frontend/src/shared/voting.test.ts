@@ -10,6 +10,23 @@ const base = {
   rejections: [], result: null,
 }
 
+test('a stopped vote preserves submissions without showing pending actions or a finished result', () => {
+  const session = normalizeVotingSession({
+    ...base, status: 'stopped', phase: 'submission', stopped_at: '2026-12-13T01:02:03Z',
+    stage: { actors: ['a', 'b'], completed: ['a'], pending: [] },
+    items: [{ id: '1', author_id: 'a', text: '保留提案' }],
+    activity: { a: { state: 'completed', attempt: 1 }, b: { state: 'stopped', attempt: 1 } },
+  })!
+  assert.equal(session.stopped_at, '2026-12-13T01:02:03Z')
+  assert.equal(session.status, 'stopped')
+  assert.equal(session.result, null)
+  assert.equal(session.activity.b.state, 'stopped')
+  assert.equal(actorProgress(session, 'b').label, '已停止')
+  assert.equal(actorProgress(session, 'b').motion, '')
+  assert.deepEqual(actorProgress(session, 'a').lines, ['保留提案'])
+  assert.match(stageTitle(session), /停止/)
+})
+
 test('a Bot-started vote keeps its source message and initiator', () => {
   const session = normalizeVotingSession({
     ...base,
