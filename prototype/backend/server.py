@@ -643,6 +643,7 @@ def main():
         workspace.sandbox_flow.recover()
         workspace.voting.start()
         workspace.proposals.start()
+        workspace.chapters.start()
         workspace.paths.plugins.start()
         try:
             server.serve_forever()
@@ -652,6 +653,7 @@ def main():
             workspace.paths.plugins.closed.set()
             workspace.voting.close()
             workspace.proposals.close()
+            workspace.chapters.close()
 
 
 if __name__ == "__main__":

@@ -664,7 +664,6 @@ class VotingHTTPTests(unittest.TestCase):
             ws = Workspace(root / "db", Models(root / "models.json"))
             self.assertEqual(ws.voting.get(key), stopped)
             with ws.transaction(write=True) as db:
-                self.assertEqual(ws.voting_context(db, "room"), "")
                 ws.voting.require_available(db, "room")
                 second = ws.voting.insert_session(db, "room", "下一场", BOTS, 60, {bot["id"]: bot for bot in BOTS})
                 with self.assertRaises(VoteError):
@@ -706,7 +705,8 @@ class VotingHTTPTests(unittest.TestCase):
                 self.assertEqual(poll(), view)
                 self.assertFalse(voting.watchers)
                 with workspace.transaction() as db:
-                    self.assertNotIn("仅操作者可见的即时结论", workspace.voting_context(db, "room"))
+                    persisted = voting.read(db, session_id)
+                self.assertNotIn("仅操作者可见的即时结论", str(persisted.model_view()))
                 self.assertNotIn("items", voting.list("room")["sessions"][0])
                 self.assertNotIn("仅操作者可见的即时结论", str(workspace.snapshot(compact=True)))
                 voting.receive((session_id, 0, "b"), {"slots": ["迟到"]}, None)

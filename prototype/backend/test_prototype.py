@@ -13,6 +13,7 @@ from threading import Event, Lock, Thread
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
+import group_chapters
 from models import ModelError, Models, validate_endpoint
 from server import LocalServer
 from state import ApiError, Workspace
@@ -195,6 +196,8 @@ class PrototypeTests(unittest.TestCase):
             for n in range(35):
                 self.workspace.append(db, "welcome", "user", f"例行进度通知 {n}")
         url = "/api/groups/welcome/context/items"
+        with self.workspace.transaction(write=True) as db:
+            chapter = group_chapters.seal(db, "welcome", "证据检索校验")
         body = {"kind": "constraint", "source_message_id": old["id"], "text": "文件只能留在原机"}
         initial = self.call("POST", url, body)["item"]
         self.assertEqual(self.call("POST", url, body)["item"]["id"], initial["id"])
@@ -207,14 +210,19 @@ class PrototypeTests(unittest.TestCase):
 
         def model(bot, history, tools, execute, instructions_extra="", should_stop=None):
             captured.append(Models.chat_messages(history)[-1]["content"])
+            if len(captured) == 1:
+                result = execute("group_chapter_search", {"query": "证据检索校验"})
+                self.assertEqual(result["chapters"][0]["id"], chapter["id"])
+                original = execute("group_chapter_read", {"chapter_id": chapter["id"], "message_id": historical["id"]})
+                self.assertEqual(original["text"], historical["text"])
             return "收到"
 
         self.models.respond_with_tools = model
         self.send("welcome", "按之前说的，证据检索校验要怎么做？", invoke_bots=True, bot_ids=["planner"])
         self.assertIn(initial["id"], captured[-1])
         self.assertIn(body["text"], captured[-1])
-        self.assertIn(historical["id"], captured[-1])
-        self.assertIn(historical["text"], captured[-1])
+        self.assertNotIn(historical["id"], captured[-1])
+        self.assertNotIn(historical["text"], captured[-1])
         with self.workspace.transaction(write=True) as db:
             newer = self.workspace.append(db, "welcome", "user", "离线运行允许导出脱敏副本。")
         replacement = self.call("POST", url, {**body, "source_message_id": newer["id"], "text": newer["text"],
@@ -228,6 +236,61 @@ class PrototypeTests(unittest.TestCase):
             db.execute("DELETE FROM messages WHERE id=?", (old["id"],))
         ids = {item["id"] for item in self.call("GET", url)["items"]}
         self.assertNotIn(initial["id"], ids)
+
+    def test_group_chapters_roll_automatically_keep_ten_rounds_and_summarize_once(self):
+        self.workspace.update_bot("planner", {"model_id": "live-model"})
+        with self.workspace.transaction(write=True) as db:
+            for n in range(22):
+                request = self.workspace.append(db, "welcome", "user", f"第{n:02}轮请求")
+                for peer in range(4):
+                    self.workspace.append(db, "welcome", "bot", f"第{n:02}轮回复{peer}" + "甲" * 1450,
+                                          "planner", request["id"])
+        self.assertEqual(self.call("GET", "/api/groups/welcome/chapters", expected=404)["error"], "找不到此接口")
+        sent_to_summary = []
+        self.models.proposal_action = lambda bot, prompt, timeout: (
+            sent_to_summary.append(prompt) or '{"title":"推进任务","summary":"梳理执行与验收。"}')
+        self.assertTrue(self.workspace.chapters.process_one())
+        self.assertFalse(self.workspace.chapters.process_one())
+        self.assertEqual(len(sent_to_summary), 1)
+        with self.workspace.transaction() as db:
+            chapter, = group_chapters.directory(db, "welcome")
+            self.assertEqual((chapter["title"], chapter["status"]), ("推进任务", "ready"))
+            first = group_chapters.original_page(db, "welcome", chapter["id"])
+            second = group_chapters.original_page(db, "welcome", chapter["id"], first["next_after"])
+            self.assertEqual(len(first["messages"]), 20)
+            self.assertGreater(second["messages"][0]["sequence"], first["messages"][-1]["sequence"])
+
+        def capture(bot, history, tools, execute, instructions_extra="", should_stop=None):
+            message, = Models.chat_messages(history)
+            transcript = message["content"].split("\n\n", 1)[0]
+            rows = json.loads(transcript.split("\n", 1)[1])
+            self.assertEqual(len(rows), 50)
+            self.assertEqual(rows[0]["text"], "第12轮请求")
+            self.assertTrue(rows[-1]["text"].endswith("甲" * 1450))
+            self.assertIn("推进任务", message["content"])
+            self.assertNotIn("推进任务", instructions_extra)
+            self.assertIn(chapter["id"], str(execute("group_chapter_search", {"query": "执行与验收"})))
+            return "收到"
+
+        self.models.respond_with_tools = capture
+        self.send("welcome", "按此前的执行与验收规则继续", invoke_bots=True, bot_ids=["planner"])
+
+    def test_finished_vote_closes_a_chapter_once(self):
+        bots = [{"id": name, "name": name, "model_id": "live-model"} for name in ("a", "b", "c", "d")]
+        vote = VotingSession.create("welcome", "历史章节议题", bots, 60, time.time())
+        with self.workspace.transaction(write=True) as db:
+            db.execute("INSERT INTO voting_sessions VALUES (?,?,?,?)",
+                       (vote.d["id"], "welcome", "running", json.dumps(vote.d)))
+            vote.d.update(status="complete", phase="complete", deadline=None)
+            self.workspace.voting.save(db, vote)
+            self.workspace.append(db, "welcome", "user", "随后开始的新话题。")
+            self.workspace.voting.save(db, vote)
+        with self.workspace.transaction(write=True) as db:
+            chapter, = group_chapters.directory(db, "welcome")
+            self.assertEqual(chapter["title"], "历史章节议题")
+            next_chapter = group_chapters.seal(db, "welcome")
+            self.assertGreater(next_chapter["start_sequence"], chapter["end_sequence"])
+
 
     def test_group_model_history_uses_excerpts_without_altering_current_request(self):
         def record(text, phase="历史"):
@@ -665,7 +728,7 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(tool["result"]["workflow"]["title"], "agent-made")
 
 
-    def test_group_bot_receives_own_history_and_recent_voting_result(self):
+    def test_group_bot_reads_old_voting_only_on_request(self):
         participants = [
             {"id": "planner", "name": "方案助手", "model_id": "live-model"},
             {"id": "reviewer", "name": "复核助手", "model_id": "live-model"},
@@ -693,22 +756,20 @@ class PrototypeTests(unittest.TestCase):
 
         captured = {}
         def capture_model(bot, history, tools, execute, instructions_extra="", should_stop=None):
-            captured.update(bot=bot["id"], history=history, extra=instructions_extra)
+            archived = execute("group_chapter_search", {"query": "沙盒方案"})["chapters"]
+            self.assertEqual(archived[0]["kind"], "vote")
+            vote = execute("group_chapter_read", {"chapter_id": archived[0]["id"]})["vote"]
+            captured.update(bot=bot["id"], history=history, extra=instructions_extra, vote=vote)
             return "已知悉投票结果"
 
         self.models.respond_with_tools = capture_model
         sent = self.send("welcome", "结合刚才的投票结果继续讨论", invoke_bots=True, bot_ids=["planner"])
         self.assertEqual(sent["replies"][0]["text"], "已知悉投票结果")
         self.assertEqual(captured["bot"], "planner")
-        self.assertIn("[投票记录同步]", captured["extra"])
-        self.assertIn("沙盒方案", captured["extra"])
-        self.assertIn("采用可恢复的审计快照", captured["extra"])
-        self.assertIn("共识", captured["extra"])
-        self.assertIn("失败回退如何验证", captured["extra"])
-        self.assertNotIn("external_votes", captured["extra"])
-        self.send("welcome", "继续整理实施方案", invoke_bots=True, bot_ids=["planner"])
-        self.assertIn("采用可恢复的审计快照", captured["extra"])
-        self.assertNotIn("失败回退如何验证", captured["extra"])
+        for previous in ("[投票记录同步]", "沙盒方案", "采用可恢复的审计快照", "失败回退如何验证"):
+            self.assertNotIn(previous, captured["extra"])
+            self.assertNotIn(previous, Models.chat_messages(captured["history"])[-1]["content"])
+        self.assertIn("采用可恢复的审计快照", str(captured["vote"]))
         own_messages = [row["content"] for row in captured["history"] if row["role"] == "assistant"]
         self.assertTrue(any("可以先在群里确认报表" in content for content in own_messages))
 

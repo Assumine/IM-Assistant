@@ -9,6 +9,7 @@ from threading import Event, Lock, Thread
 from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+import group_chapters
 from models import ModelError, context_excerpt
 
 
@@ -1086,6 +1087,9 @@ class Voting:
             session.d["revision"] = session.d.get("revision", 0) + 1
         db.execute("UPDATE voting_sessions SET status=?, payload=? WHERE id=?",
                    (session.d["status"], json.dumps(session.d), session.d["id"]))
+        if session.d["status"] == "complete":
+            group_chapters.seal(db, session.d["group_id"], session.d["topic"][:80],
+                                event_key=f"vote:{session.d['id']}")
 
     def notify(self, session_id, *, index=False):
         """Notify only after commit. A watcher always reads the authoritative version from SQLite."""

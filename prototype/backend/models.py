@@ -558,7 +558,9 @@ class Models:
         records = []
         for index, item in enumerate(previous):
             current_round = item["phase"] == "本轮已发言"
-            if current_round:
+            if request.get("chapter_mode"):
+                limit = None
+            elif current_round:
                 # Sequential discussion needs the immediately preceding speaker's exact reply.
                 limit = None if index == len(previous) - 1 else 600
             else:
@@ -577,7 +579,7 @@ class Models:
         selected = []
         for record in reversed(records):
             packed = json.dumps(record, ensure_ascii=False, separators=(",", ":"))
-            if not selected and record is records[-1] and record["phase"] == "本轮已发言":
+            if request.get("chapter_mode") or (not selected and record is records[-1] and record["phase"] == "本轮已发言"):
                 selected.append(packed)
                 continue
             if len(packed) + 1 <= history_budget:
@@ -590,6 +592,9 @@ class Models:
         if context.get("confirmed"):
             parts.append("[用户已确认的目标、约束和决定]\n" +
                          json.dumps(context["confirmed"], ensure_ascii=False, separators=(",", ":")))
+        if context.get("summaries"):
+            parts.append("[相关历史摘要，仅供定位]\n" +
+                         json.dumps(context["summaries"], ensure_ascii=False, separators=(",", ":")))
         if context.get("recall"):
             parts.append("[相关群聊原文回查，仅供参考]\n" +
                          json.dumps(context["recall"], ensure_ascii=False, separators=(",", ":")))

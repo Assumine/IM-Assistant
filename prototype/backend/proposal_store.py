@@ -7,6 +7,7 @@ from copy import deepcopy
 from threading import Event, Thread
 from time import time
 
+import group_chapters
 from api_fields import ApiError, now
 from models import ModelError, ModelTransientError
 from proposals import OWNER, Proposal, entry, field, key, require, unique_ids
@@ -187,6 +188,9 @@ class Proposals:
         else:
             db.execute("UPDATE proposals SET phase=?,due=?,payload=? WHERE id=?",
                        (data["phase"], proposal.due(), payload, data["id"]))
+            if data["phase"] == "published" and data["history"] and data["history"][-1]["action"] == "publish":
+                group_chapters.seal(db, data["group_id"], data["title"][:80],
+                                    event_key=f"proposal:{data['id']}:{data['published_at']}")
 
     def room(self, db, group_id):
         data = self.ws.read_workspace(db)

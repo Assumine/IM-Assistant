@@ -128,7 +128,7 @@ def recall(db, group_id, query, after, before, exclude):
     return result
 
 
-def assemble(db, group_id, current, after, excluded):
+def assemble(db, group_id, current, after, excluded=(), *, confirmed_only=False):
     confirmed = []
     rows = db.execute("""SELECT item.id, item.kind, item.text, item.source_message_id, message.payload
                          FROM group_context_items item JOIN messages message
@@ -138,10 +138,10 @@ def assemble(db, group_id, current, after, excluded):
     for item_id, kind, text, message_id, payload in rows:
         if text in json.loads(payload)["text"]:
             confirmed.append({"id": item_id, "kind": kind, "text": text, "source_message_id": message_id})
+    context = {"confirmed": confirmed} if confirmed else {}
+    if confirmed_only:
+        return context
     results = recall(db, group_id, current["text"], after, current["sequence"], excluded)
-    context = {}
-    if confirmed:
-        context["confirmed"] = confirmed
     if results:
         context["recall"] = results
     elif RECALL.search(current["text"]):
