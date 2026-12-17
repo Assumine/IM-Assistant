@@ -1,0 +1,4040 @@
+/* Group proposal collaboration panel and its top-right entry. */
+.proposal-entry-button {
+  grid-area: 1 / 1;
+  justify-self: end;
+  align-self: start;
+  pointer-events: auto;
+  -webkit-app-region: no-drag;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 11px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--chrome-fill);
+  box-shadow: var(--shadow-m);
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 500;
+  transition: background var(--hover), color var(--hover), transform var(--press);
+  z-index: 2;
+}
+.proposal-entry-button:hover,
+.proposal-entry-button.on {
+  color: var(--text);
+  background: var(--background);
+}
+.proposal-entry-button.on {
+  box-shadow: inset 0 0 0 1px var(--stroke-strong), var(--shadow-m);
+}
+.proposal-entry-button:active {
+  transform: scale(0.97);
+}
+.chat-view.has-proposal-entry .title-pill {
+  max-width: min(60%, calc(100% - 190px));
+}
+
+.proposal-panel {
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  container: proposal / inline-size;
+  background: var(--background);
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--text-callout);
+  line-height: 1.45;
+}
+.proposal-panel button {
+  cursor: pointer;
+}
+.proposal-panel button:disabled {
+  cursor: default;
+}
+.proposal-panel [hidden] {
+  display: none !important;
+}
+
+.proposal-header {
+  flex: none;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 14px 12px 10px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.proposal-header-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-header-eyebrow {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proposal-header-title-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
+}
+.proposal-panel-title {
+  margin: 0;
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--text-title2);
+  font-weight: 650;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  overflow-wrap: anywhere;
+}
+.proposal-header-meta {
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.proposal-header-actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.proposal-ask-button {
+  min-height: 28px;
+  max-width: 210px;
+  padding: 0 10px;
+  font-size: 12px;
+  gap: 5px;
+}
+.proposal-ask-button span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-phase-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.proposal-phase-pill.phase-reading,
+.proposal-phase-pill.phase-discussion,
+.proposal-phase-pill.phase-review_collect,
+.proposal-phase-pill.phase-review {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-phase-pill.phase-frozen {
+  background: color-mix(in srgb, var(--attention) 16%, transparent);
+  color: var(--attention);
+}
+.proposal-phase-pill.phase-published {
+  background: color-mix(in srgb, var(--added) 16%, transparent);
+  color: var(--added);
+}
+
+.proposal-banners {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 0;
+}
+.proposal-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-s);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.proposal-banner.success {
+  background: color-mix(in srgb, var(--added) 12%, transparent);
+  border-color: color-mix(in srgb, var(--added) 26%, transparent);
+  color: var(--added);
+}
+.proposal-banner.warning {
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  border-color: color-mix(in srgb, var(--attention) 26%, transparent);
+  color: var(--attention);
+}
+.proposal-banner.error {
+  background: color-mix(in srgb, var(--danger) 11%, transparent);
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+  color: var(--danger);
+}
+.proposal-banner.info {
+  background: var(--field);
+  border-color: var(--border);
+  color: var(--secondary);
+}
+.proposal-banner-text {
+  flex: 1;
+  min-width: 0;
+}
+.proposal-banner-close,
+.proposal-banner-action {
+  flex: none;
+  border: none;
+  background: transparent;
+  color: inherit;
+  padding: 1px 2px;
+  font-size: 11px;
+  line-height: 1.4;
+  opacity: 0.85;
+}
+.proposal-banner-action {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.proposal-banner-close:hover,
+.proposal-banner-action:hover {
+  opacity: 1;
+}
+
+.proposal-status-deck {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.proposal-deck-strip {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 10px;
+}
+.proposal-deck-stage {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 6px;
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.proposal-deck-step {
+  flex: none;
+  padding: 1px 5px;
+  border-radius: 999px;
+  background: var(--group);
+  color: var(--secondary);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+.proposal-deck-stage strong {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.proposal-deck-time {
+  color: var(--secondary);
+  font-size: 10.5px;
+}
+.proposal-deck-facts {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 0;
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.proposal-deck-facts > span:not(:last-child)::after {
+  content: '·';
+  margin: 0 5px;
+  opacity: 0.55;
+}
+.proposal-deck-facts .attention { color: var(--attention); }
+.proposal-deck-facts .danger { color: var(--danger); }
+.proposal-phase-rail {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 3px;
+}
+.proposal-phase-step {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 3px 2px;
+  border-radius: 999px;
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.2;
+}
+.proposal-phase-step.done {
+  color: var(--secondary);
+}
+.proposal-phase-step.current {
+  background: var(--group);
+  color: var(--text);
+  font-weight: 600;
+}
+.proposal-phase-dot {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: 9px;
+  font-weight: 600;
+}
+.proposal-phase-step.done .proposal-phase-dot {
+  background: color-mix(in srgb, var(--added) 22%, transparent);
+  color: var(--added);
+}
+.proposal-phase-step.current .proposal-phase-dot {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-phase-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-deck-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+.proposal-deck-actions .styled-button {
+  min-height: 28px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.proposal-overview-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  padding: 5px 4px;
+  font-size: 11px;
+}
+.proposal-overview-toggle:hover,
+.proposal-overview-toggle.on {
+  color: var(--text);
+}
+.proposal-headline-note {
+  color: var(--secondary);
+  font-size: 12px;
+}
+.proposal-action-hint {
+  color: var(--attention);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.proposal-tabs {
+  flex: none;
+  display: flex;
+  gap: 4px;
+  padding: 8px 12px 6px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+.proposal-tab {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--secondary);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background var(--hover), color var(--hover);
+}
+.proposal-tab:hover {
+  background: var(--group);
+  color: var(--text);
+}
+.proposal-tab.on {
+  background: var(--chat-button);
+  color: var(--text);
+  font-weight: 600;
+}
+.proposal-tab-badge {
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--accent-fill);
+  color: var(--on-accent);
+  font-size: 10px;
+  font-weight: 600;
+}
+.proposal-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 28px;
+}
+.proposal-scroll::-webkit-scrollbar,
+.proposal-issue-list::-webkit-scrollbar,
+.proposal-anchor-picker::-webkit-scrollbar,
+.proposal-diff::-webkit-scrollbar,
+.proposal-activity-list::-webkit-scrollbar,
+.proposal-pending-list::-webkit-scrollbar,
+.proposal-history-list::-webkit-scrollbar,
+.proposal-member-picker::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+.proposal-scroll::-webkit-scrollbar-thumb,
+.proposal-issue-list::-webkit-scrollbar-thumb,
+.proposal-anchor-picker::-webkit-scrollbar-thumb,
+.proposal-diff::-webkit-scrollbar-thumb,
+.proposal-activity-list::-webkit-scrollbar-thumb,
+.proposal-pending-list::-webkit-scrollbar-thumb,
+.proposal-history-list::-webkit-scrollbar-thumb,
+.proposal-member-picker::-webkit-scrollbar-thumb {
+  border-radius: 999px;
+  background: var(--stroke-strong);
+}
+
+.proposal-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--group);
+}
+.proposal-card-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.proposal-copy {
+  margin: 0;
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.proposal-copy-muted {
+  color: var(--secondary);
+}
+.proposal-pre {
+  white-space: pre-wrap;
+}
+.proposal-section-head {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-count-pill {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.proposal-field-hint {
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.proposal-field-error {
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.proposal-required {
+  color: var(--danger);
+}
+.proposal-empty-inline {
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.proposal-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 34px 20px;
+  text-align: center;
+  color: var(--tertiary);
+}
+.proposal-empty-title {
+  color: var(--secondary);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-loading,
+.proposal-load-error {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 9px;
+  padding: 28px 20px;
+  text-align: center;
+  color: var(--secondary);
+  font-size: 13px;
+}
+.proposal-load-error .proposal-copy {
+  max-width: 320px;
+}
+
+.proposal-actor {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.proposal-actor-name {
+  max-width: 130px;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.35;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proposal-owner-avatar,
+.proposal-unknown-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 9px;
+  font-weight: 600;
+}
+.proposal-link-button {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--secondary);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1.45;
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: transparent;
+  text-underline-offset: 2px;
+}
+.proposal-link-button:hover {
+  color: var(--text);
+  text-decoration-color: currentColor;
+}
+.proposal-link-button:disabled {
+  opacity: 0.45;
+}
+.proposal-tiny-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 18px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.proposal-tiny-badge.accent {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-tiny-badge.success,
+.proposal-tiny-badge.tone-success {
+  background: color-mix(in srgb, var(--added) 15%, transparent);
+  color: var(--added);
+}
+.proposal-tiny-badge.danger,
+.proposal-tiny-badge.tone-danger {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+.proposal-tiny-badge.attention,
+.proposal-tiny-badge.tone-attention {
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  color: var(--attention);
+}
+.proposal-tiny-badge.tone-accent {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-tiny-badge.tone-muted,
+.proposal-tiny-badge.muted {
+  color: var(--tertiary);
+}
+.proposal-tiny-badge.kind-addition {
+  background: color-mix(in srgb, var(--added) 13%, transparent);
+  color: var(--added);
+}
+.proposal-tiny-badge.kind-challenge {
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  color: var(--attention);
+}
+.proposal-status-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-height: 20px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.proposal-status-pill.accent {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-status-pill.success {
+  background: color-mix(in srgb, var(--added) 15%, transparent);
+  color: var(--added);
+}
+.proposal-status-pill.danger {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+.proposal-status-pill.attention {
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  color: var(--attention);
+}
+.proposal-status-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  display: inline-block;
+  border-radius: 50%;
+  background: var(--tertiary);
+}
+.proposal-status-dot.tone-accent {
+  background: var(--accent);
+}
+.proposal-status-dot.tone-success {
+  background: var(--added);
+}
+.proposal-status-dot.tone-attention {
+  background: var(--attention);
+}
+.proposal-status-dot.tone-danger {
+  background: var(--danger);
+}
+.proposal-status-dot.tone-muted {
+  background: var(--tertiary);
+}
+
+.proposal-input,
+.proposal-textarea,
+.proposal-select {
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--text);
+  padding: 7px 9px;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.45;
+  outline: none;
+  transition: border-color var(--hover), box-shadow var(--hover);
+}
+.proposal-input,
+.proposal-select {
+  min-height: 34px;
+}
+.proposal-textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+.proposal-input::placeholder,
+.proposal-textarea::placeholder {
+  color: var(--tertiary);
+}
+.proposal-input:focus-visible,
+.proposal-textarea:focus-visible,
+.proposal-select:focus-visible {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+.proposal-input:disabled,
+.proposal-textarea:disabled,
+.proposal-select:disabled {
+  opacity: 0.55;
+}
+.proposal-select option {
+  background: var(--background);
+  color: var(--text);
+}
+.proposal-field {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.proposal-field-label {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--secondary);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.35;
+}
+.proposal-field-count {
+  flex: none;
+  color: var(--tertiary);
+  font-size: 10px;
+  font-weight: 400;
+  white-space: nowrap;
+}
+.proposal-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.proposal-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.proposal-inline-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.proposal-inline-actions > .proposal-field-hint {
+  flex: 1;
+  min-width: 120px;
+}
+
+.proposal-create {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.proposal-create-intro {
+  gap: 5px;
+}
+.proposal-create-footer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 0 2px;
+}
+.proposal-full-button {
+  width: 100%;
+}
+.proposal-member-picker {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+.proposal-check-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--text);
+  font-size: 12px;
+  cursor: pointer;
+}
+.proposal-check-row.on {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.proposal-check-row input {
+  flex: none;
+  margin: 0;
+  accent-color: var(--accent-fill);
+}
+.proposal-check-row.missing {
+  opacity: 0.85;
+}
+.proposal-check-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-missing-name {
+  flex: 1;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: 12px;
+}
+.proposal-setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-width: 0;
+}
+.proposal-setting-row > div {
+  min-width: 0;
+}
+.proposal-setting-row .switch {
+  flex: none;
+  width: auto;
+  margin-left: auto;
+}
+.proposal-setting-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 550;
+  line-height: 1.35;
+}
+
+.proposal-overview-details,
+.proposal-tab-content {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.proposal-brief-card {
+  gap: 5px;
+}
+.proposal-brief-label {
+  color: var(--tertiary);
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.proposal-inline-disclosure {
+  font-size: 12px;
+}
+.proposal-inline-disclosure > summary {
+  cursor: pointer;
+  color: var(--secondary);
+  line-height: 1.45;
+}
+.proposal-inline-disclosure > summary:hover {
+  color: var(--text);
+}
+.proposal-constraints-list {
+  margin-top: 6px;
+  padding-left: 10px;
+  border-left: 2px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.proposal-constraint-row {
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-fact-list {
+  margin-top: 4px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.proposal-fact-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 11px;
+  line-height: 1.4;
+}
+.proposal-fact-row span {
+  flex: none;
+  color: var(--tertiary);
+}
+.proposal-fact-row strong {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.proposal-pending-card.blocked {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+}
+.proposal-pending-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  color: var(--secondary);
+  font-size: 11px;
+}
+.proposal-pending-stats strong {
+  color: var(--text);
+  font-weight: 600;
+}
+.proposal-pending-stats .danger,
+.proposal-pending-stats .danger strong {
+  color: var(--danger);
+}
+.proposal-pending-stats .attention,
+.proposal-pending-stats .attention strong {
+  color: var(--attention);
+}
+.proposal-pending-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+.proposal-pending-item {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--text);
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.proposal-pending-item:hover {
+  background: var(--chat-button);
+}
+.proposal-pending-dot,
+.proposal-blocking-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--tertiary);
+}
+.proposal-blocking-dot {
+  background: var(--danger);
+}
+.proposal-pending-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-activity-list {
+  max-height: 170px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-right: 2px;
+}
+.proposal-activity-row {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.proposal-activity-row.failed,
+.proposal-activity-row.interrupted {
+  color: var(--danger);
+}
+.proposal-activity-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proposal-activity-title {
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.35;
+}
+.proposal-activity-reason {
+  display: block;
+  color: var(--danger);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-activity-reason > span {
+  overflow-wrap: anywhere;
+}
+.proposal-activity-retry {
+  display: inline-flex;
+  align-items: center;
+  margin-left: 5px;
+  padding: 0 4px;
+  min-height: 16px;
+  border: 1px solid color-mix(in srgb, var(--accent) 38%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent);
+  font: inherit;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-decoration: none;
+  cursor: pointer;
+  vertical-align: 1px;
+}
+.proposal-activity-retry:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+  color: var(--text);
+}
+.proposal-activity-retry:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.proposal-activity-retry:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.proposal-dialog-list {
+  max-height: 180px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 8px;
+}
+.proposal-dialog-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  font-size: 12px;
+  line-height: 1.4;
+}
+.proposal-dialog-item > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.proposal-roster-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-roster-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px 3px 4px;
+  border-radius: 999px;
+  background: var(--field);
+  font-size: 11px;
+}
+.proposal-roster-chip.writer {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+
+.proposal-document {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  padding: 14px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--background);
+  font-size: 14px;
+  line-height: 1.85;
+}
+.proposal-paragraph {
+  margin: 0;
+  min-width: 0;
+  line-height: 1.85;
+  overflow-wrap: anywhere;
+}
+.proposal-paragraph + .proposal-paragraph {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.proposal-sentence-text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-sentence-version {
+  margin-left: 3px;
+  color: var(--tertiary);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: super;
+  user-select: none;
+}
+.proposal-sentence-note-count {
+  min-width: 14px;
+  height: 14px;
+  padding: 0 3px;
+  margin-left: 3px;
+  display: inline-grid;
+  place-items: center;
+  border-radius: 999px;
+  background: var(--attention);
+  color: var(--background);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  vertical-align: super;
+}
+.proposal-sentence-edit {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 4px;
+  display: inline-grid;
+  place-items: center;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tertiary);
+  opacity: 0.45;
+  transition: opacity var(--hover), background var(--hover), color var(--hover);
+}
+.proposal-sentence-edit:focus-visible {
+  opacity: 1;
+  color: var(--text);
+  background: var(--field);
+}
+.proposal-sentence-editor {
+  margin: 8px 0;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--group);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.proposal-sentence-editor .proposal-textarea {
+  min-height: 72px;
+  background: var(--background);
+}
+
+.proposal-draft-card {
+  gap: 9px;
+}
+.proposal-draft-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.proposal-draft-state.failed,
+.proposal-draft-state.interrupted {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.proposal-draft-state.complete {
+  background: color-mix(in srgb, var(--added) 11%, transparent);
+}
+.proposal-draft-state-copy {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.proposal-draft-compose {
+  gap: 8px;
+}
+.proposal-annotation-section,
+.proposal-annotations-section {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proposal-body-head {
+  padding-top: 2px;
+}
+.proposal-selected-anchors {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-anchor-chip {
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.45;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proposal-info-note {
+  padding: 7px 9px;
+  border-left: 3px solid var(--tertiary);
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.proposal-info-note.success {
+  border-left-color: var(--added);
+  background: color-mix(in srgb, var(--added) 9%, transparent);
+  color: var(--text);
+}
+.proposal-info-note.attention {
+  border-left-color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 9%, transparent);
+  color: var(--text);
+}
+.proposal-annotation-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proposal-annotation-card {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--group);
+}
+.proposal-annotation-card.status-needs_reanchor {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--border));
+}
+.proposal-annotation-card.status-reanchored,
+.proposal-annotation-card.status-resolved {
+  opacity: 0.82;
+}
+.proposal-annotation-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-annotation-cycle {
+  color: var(--tertiary);
+  font-size: 10px;
+}
+.proposal-annotation-time {
+  margin-left: auto;
+  color: var(--tertiary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.proposal-anchor-quotes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-anchor-quote {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 8px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 var(--radius-xs) var(--radius-xs) 0;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.proposal-anchor-quote.compact {
+  padding: 5px 7px;
+}
+.proposal-anchor-quote.missing {
+  border-left-color: var(--danger);
+  color: var(--danger);
+}
+.proposal-anchor-version {
+  flex: none;
+  padding: 0 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--background);
+  color: var(--tertiary);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1.55;
+}
+.proposal-annotation-text {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-annotation-meta {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-meta-label {
+  flex: none;
+  margin-top: 1px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.5;
+}
+.proposal-annotation-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.proposal-disclosure {
+  font-size: 12px;
+}
+.proposal-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--secondary);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.proposal-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.proposal-disclosure-title {
+  min-width: 0;
+  font-weight: 550;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proposal-disclosure-title::before {
+  content: '▸';
+  margin-right: 5px;
+  color: var(--tertiary);
+}
+.proposal-disclosure[open] > summary .proposal-disclosure-title::before {
+  content: '▾';
+}
+.proposal-disclosure-meta {
+  flex: none;
+  color: var(--tertiary);
+  font-size: 10px;
+}
+.proposal-disclosure > :not(summary) {
+  margin-top: 8px;
+}
+.proposal-issue-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.proposal-filter-row {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+.proposal-filter-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+  border: none;
+  border-radius: 999px;
+  background: var(--group);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.proposal-filter-chip span {
+  opacity: 0.7;
+  font-size: 10px;
+}
+.proposal-filter-chip.on {
+  background: var(--accent-fill);
+  color: var(--on-accent);
+}
+.proposal-issue-list {
+  max-height: 190px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 2px;
+}
+.proposal-issue-row {
+  width: 100%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: var(--group);
+  color: var(--text);
+  text-align: left;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.proposal-issue-row:hover {
+  background: var(--chat-button);
+}
+.proposal-issue-row.selected {
+  background: var(--field);
+  box-shadow: inset 0 0 0 1px var(--stroke-strong);
+}
+.proposal-issue-row-title {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.proposal-issue-row-meta {
+  flex: none;
+  color: var(--tertiary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.proposal-issue-detail {
+  gap: 11px;
+  background: var(--background);
+}
+.proposal-issue-head {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.proposal-turn-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border));
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.proposal-turn-who {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.proposal-turn-who .proposal-actor {
+  gap: 4px;
+}
+.proposal-turn-timer {
+  margin-left: auto;
+  color: var(--text);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.proposal-turn-timer.expired {
+  color: var(--danger);
+}
+.proposal-close-reason {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--attention);
+  border-radius: 3px 8px 8px 3px;
+  background: color-mix(in srgb, var(--attention) 6%, transparent);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-close-reason.needs-material {
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+.proposal-close-reason-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-close-reason-label {
+  color: var(--secondary);
+  font-weight: 600;
+}
+.proposal-close-reason-value {
+  color: var(--text);
+  font-weight: 650;
+  text-align: right;
+}
+.proposal-close-reason.needs-material .proposal-close-reason-label,
+.proposal-close-reason.needs-material .proposal-close-reason-value {
+  color: var(--danger);
+}
+.proposal-close-reason-basis {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 5px;
+  border-top: 1px dashed color-mix(in srgb, var(--danger) 24%, var(--border));
+}
+.proposal-close-reason-basis > span {
+  color: var(--tertiary);
+}
+.proposal-close-reason-basis > strong {
+  color: var(--text);
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+.proposal-pending-reason {
+  flex: none;
+  max-width: 45%;
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.proposal-issue-title-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-issue-title {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.proposal-issue-badges {
+  flex: none;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+}
+.proposal-dependency-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  font-size: 11px;
+}
+.proposal-blocking-row {
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-issue-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-issue-window-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-issue-window-actions .styled-button {
+  min-height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+.proposal-issue-window-actions .proposal-field-hint {
+  flex: 1;
+  min-width: 140px;
+}
+.proposal-subsection {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 11px;
+  border-top: 1px solid var(--border);
+}
+.proposal-subsection-title {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.proposal-subsection-title.small {
+  font-size: 12px;
+}
+.proposal-issue-annotations {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proposal-issue-annotation {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-message-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.proposal-message {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 9px;
+  border-radius: var(--radius-m);
+  background: var(--field);
+}
+.proposal-message-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-message-time {
+  color: var(--tertiary);
+  font-size: 10px;
+  white-space: nowrap;
+}
+.proposal-message-text {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-discussion-compose {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proposal-edit-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-edit-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proposal-edit-text {
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-edit-text.muted {
+  color: var(--secondary);
+  font-style: italic;
+}
+.proposal-propose-editor > .proposal-propose-form {
+  margin-top: 8px;
+}
+.proposal-propose-editor.open {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-propose-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+.proposal-propose-policy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+}
+.proposal-anchor-picker {
+  max-height: 210px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-sentence-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 5px;
+  border-radius: 5px;
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.proposal-sentence-choice.on {
+  background: var(--chat-button);
+  color: var(--text);
+}
+.proposal-sentence-choice input {
+  flex: none;
+  margin: 2px 0 0;
+  accent-color: var(--accent-fill);
+}
+.proposal-voter-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-voter-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-stance-chip {
+  flex: none;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--group);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.proposal-stance-chip.agree {
+  background: color-mix(in srgb, var(--added) 15%, transparent);
+  color: var(--added);
+}
+.proposal-stance-chip.disagree {
+  background: color-mix(in srgb, var(--danger) 13%, transparent);
+  color: var(--danger);
+}
+.proposal-stance-chip.unsure {
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  color: var(--attention);
+}
+.proposal-stance-chip.none {
+  color: var(--tertiary);
+}
+.proposal-stance-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proposal-stance-buttons .styled-button {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.proposal-issue-action-row,
+.proposal-reopen-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+.proposal-issue-action-row .styled-button,
+.proposal-reopen-trigger .styled-button {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+
+.proposal-votes-section {
+  gap: 8px;
+}
+.proposal-vote-card {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--field);
+}
+.proposal-vote-title {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-vote-options {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proposal-vote-option {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--background);
+}
+.proposal-vote-option.chosen {
+  box-shadow: inset 0 0 0 1px var(--stroke-strong);
+}
+.proposal-vote-option.winner {
+  border-color: color-mix(in srgb, var(--added) 42%, var(--border));
+  background: color-mix(in srgb, var(--added) 7%, var(--background));
+}
+.proposal-vote-option-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-vote-option-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-vote-label {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.proposal-vote-option-text {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-vote-option-text.muted {
+  color: var(--secondary);
+}
+.proposal-vote-option-basis {
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.proposal-vote-option-side {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+.proposal-vote-option-side .styled-button {
+  min-height: 27px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+.proposal-vote-tally {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+}
+.proposal-vote-form,
+.proposal-reopen-form,
+.proposal-merge-form {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--field);
+}
+.proposal-vote-draft-option {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--background);
+}
+.proposal-vote-draft-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-vote-draft-index {
+  color: var(--secondary);
+  font-size: 11px;
+  font-weight: 600;
+}
+.proposal-dependency-picker {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-vote-activity {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  color: var(--tertiary);
+  font-size: 10px;
+}
+.proposal-vote-activity .proposal-activity-row {
+  padding: 4px 6px;
+}
+.proposal-merge-grid {
+  align-items: end;
+}
+.proposal-merge-grid .styled-button {
+  min-height: 34px;
+}
+
+.proposal-history-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.proposal-history-list.compact {
+  max-height: 230px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.proposal-history-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-history-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.35;
+}
+.proposal-history-summary {
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.proposal-versions-tab {
+  gap: 14px;
+}
+.proposal-version-summary {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+.proposal-metric {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--group);
+}
+.proposal-metric-label {
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.3;
+}
+.proposal-metric-value {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.proposal-metric-detail {
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.proposal-version-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proposal-release-list,
+.proposal-revision-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.proposal-release-card,
+.proposal-revision-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--group);
+}
+.proposal-release-head,
+.proposal-revision-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.proposal-release-title,
+.proposal-revision-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-release-pending {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-pending-chip-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.proposal-release-body {
+  margin-top: 6px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+.proposal-release-body p {
+  margin: 0 0 8px;
+  white-space: pre-wrap;
+}
+.proposal-release-body p:last-child {
+  margin-bottom: 0;
+}
+.proposal-revision-issue {
+  max-width: 52%;
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.proposal-diff {
+  max-height: 270px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-diff-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 4px 6px;
+  border-radius: 5px;
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.proposal-diff-line.removed {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.proposal-diff-line.added {
+  background: color-mix(in srgb, var(--added) 10%, transparent);
+  color: var(--added);
+}
+.proposal-diff-line.same {
+  color: var(--secondary);
+}
+.proposal-diff-sign {
+  flex: none;
+  width: 12px;
+  font-weight: 700;
+  text-align: center;
+}
+.proposal-diff-version {
+  flex: none;
+  padding-top: 1px;
+  font-family: var(--mono);
+  font-size: 9px;
+  opacity: 0.82;
+}
+.proposal-diff-text {
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-sentence-version-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+.proposal-sentence-version-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-sentence-version-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 6px 7px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-sentence-version-row.deleted {
+  opacity: 0.65;
+}
+.proposal-sentence-version-row.deleted .proposal-sentence-version-text {
+  text-decoration: line-through;
+}
+.proposal-sentence-version-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+@container proposal (max-width: 470px) {
+  .proposal-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .proposal-header {
+    flex-wrap: wrap;
+  }
+  .proposal-header-actions {
+    width: 100%;
+    justify-content: flex-end;
+  }
+  .proposal-ask-button {
+    max-width: calc(100% - 38px);
+    margin-right: auto;
+  }
+  .proposal-phase-step {
+    gap: 2px;
+    padding: 3px 0;
+  }
+  .proposal-phase-label {
+    font-size: 9px;
+  }
+  .proposal-issue-title-row {
+    flex-direction: column;
+  }
+  .proposal-issue-badges {
+    justify-content: flex-start;
+  }
+  .proposal-vote-option {
+    flex-direction: column;
+  }
+  .proposal-vote-option-side {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+  .proposal-revision-issue {
+    max-width: 100%;
+    text-align: left;
+  }
+  .proposal-annotation-time {
+    margin-left: 0;
+  }
+  .proposal-merge-grid .styled-button {
+    width: 100%;
+  }
+}
+
+@container proposal (max-width: 340px) {
+  .proposal-header {
+    padding: 12px 11px 9px;
+  }
+  .proposal-status-deck {
+    padding: 8px 11px;
+  }
+  .proposal-tabs {
+    padding: 7px 9px 6px;
+  }
+  .proposal-scroll {
+    padding: 10px 10px 24px;
+  }
+  .proposal-document {
+    padding: 11px;
+    font-size: 13px;
+  }
+  .proposal-phase-step {
+    gap: 2px;
+    padding: 2px 0;
+  }
+  .proposal-phase-dot {
+    width: 14px;
+    height: 14px;
+    font-size: 8px;
+  }
+  .proposal-phase-label {
+    font-size: 8.5px;
+  }
+  .proposal-version-summary {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 430px) {
+  .chat-view.has-proposal-entry .title-pill {
+    max-width: calc(100% - 150px);
+  }
+  .proposal-entry-button {
+    width: 32px;
+    padding: 0;
+    justify-content: center;
+  }
+  .proposal-entry-button span {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .proposal-entry-button,
+  .proposal-sentence-edit {
+    transition: none;
+  }
+  .proposal-sentence-edit:focus-visible {
+    opacity: 1;
+  }
+}
+
+/* Compact collapsible overview sections. Goal, rules, pending items and roster stay one click away. */
+.proposal-overview-details {
+  gap: 8px;
+}
+.proposal-section-disclosure {
+  gap: 0;
+}
+.proposal-section-disclosure > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+}
+.proposal-section-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.proposal-section-disclosure > summary::after {
+  content: '▸';
+  flex: none;
+  margin-left: 2px;
+  color: var(--tertiary);
+  font-size: 10px;
+  transition: transform var(--hover);
+}
+.proposal-section-disclosure[open] > summary::after {
+  transform: rotate(90deg);
+}
+.proposal-section-disclosure-body {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border);
+}
+.proposal-goal-disclosure > summary {
+  justify-content: flex-start;
+}
+.proposal-goal-preview {
+  flex: 1;
+  min-width: 0;
+  color: var(--secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-goal-disclosure[open] > summary .proposal-goal-preview {
+  color: var(--tertiary);
+}
+.proposal-section-disclosure .proposal-disclosure-meta {
+  margin-left: auto;
+}
+.proposal-flow-explainer > summary .proposal-card-title,
+.proposal-pending-disclosure > summary .proposal-card-title,
+.proposal-roster > summary .proposal-card-title {
+  min-width: 0;
+}
+.proposal-pending-disclosure.blocked {
+  border-color: color-mix(in srgb, var(--danger) 28%, var(--border));
+}
+
+/* Overview dashboard: five distinct surfaces so brief, process, gate, live work and people read at a glance. */
+.proposal-overview-details {
+  gap: 10px;
+}
+.proposal-overview-heading {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--secondary);
+}
+.proposal-overview-heading .proposal-card-title,
+.proposal-overview-heading .proposal-brief-label {
+  color: var(--text);
+}
+.proposal-section-disclosure > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* 1. Goal: an editorial brief with an accent spine and asymmetric corners. */
+.proposal-overview-details .proposal-goal-disclosure {
+  padding: 13px 14px 13px 16px;
+  border: 1px solid color-mix(in srgb, var(--text) 17%, transparent);
+  border-left: 3px solid var(--accent-fill);
+  border-radius: 3px 17px 17px 3px;
+  background: linear-gradient(130deg, color-mix(in srgb, var(--text) 9%, var(--background)) 0%, color-mix(in srgb, var(--text) 3%, var(--background)) 78%);
+}
+.proposal-goal-disclosure > summary {
+  gap: 8px;
+  padding-right: 3px;
+}
+.proposal-goal-disclosure .proposal-overview-heading {
+  color: var(--accent);
+}
+.proposal-brief-label {
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 650;
+  letter-spacing: 0.025em;
+}
+.proposal-goal-disclosure[open] > summary .proposal-goal-preview {
+  display: none;
+}
+.proposal-goal-disclosure[open] > summary::after {
+  margin-left: auto;
+}
+.proposal-goal-disclosure > .proposal-section-disclosure-body {
+  border-top-color: color-mix(in srgb, var(--text) 12%, transparent);
+}
+
+/* 2. Stage and rules: an unboxed process ribbon with a live stage meter. */
+.proposal-overview-details .proposal-flow-explainer {
+  gap: 0;
+  padding: 10px 2px;
+  border: 0;
+  border-top: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+.proposal-flow-explainer > summary {
+  min-height: 25px;
+  padding: 0 2px;
+}
+.proposal-flow-explainer .proposal-overview-heading {
+  color: var(--secondary);
+}
+.proposal-flow-summary {
+  margin-left: auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  overflow: hidden;
+}
+.proposal-overview-details .proposal-flow-explainer .proposal-disclosure-meta {
+  margin-left: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-stage-meter {
+  flex: none;
+  height: 12px;
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+}
+.proposal-stage-tick {
+  width: 3px;
+  height: 5px;
+  border-radius: 1px;
+  background: color-mix(in srgb, var(--text) 16%, transparent);
+}
+.proposal-stage-tick.done {
+  height: 7px;
+  background: color-mix(in srgb, var(--text) 36%, transparent);
+}
+.proposal-stage-tick.current {
+  height: 11px;
+  background: var(--accent-fill);
+}
+.proposal-flow-explainer > .proposal-section-disclosure-body {
+  margin-top: 9px;
+  padding: 1px 2px 1px 13px;
+  border-top: 0;
+  border-left: 2px solid color-mix(in srgb, var(--text) 16%, transparent);
+}
+.proposal-flow-explainer .proposal-fact-list {
+  margin-top: 4px;
+  padding: 8px 0 0;
+  border-top: 1px dashed var(--border);
+  border-radius: 0;
+  background: transparent;
+}
+
+/* 3. Release gate: a squared status block with semantic tint and segmented counters. */
+.proposal-overview-details .proposal-pending-disclosure {
+  gap: 0;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--added) 30%, var(--border));
+  border-left: 3px solid color-mix(in srgb, var(--added) 78%, var(--border));
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--added) 5%, var(--background));
+}
+.proposal-overview-details .proposal-pending-disclosure.attention {
+  border-color: color-mix(in srgb, var(--attention) 32%, var(--border));
+  border-left-color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 7%, var(--background));
+}
+.proposal-overview-details .proposal-pending-disclosure.blocked {
+  border-color: color-mix(in srgb, var(--danger) 38%, var(--border));
+  border-left-color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 7%, var(--background));
+}
+.proposal-pending-disclosure.attention .proposal-overview-heading {
+  color: var(--attention);
+}
+.proposal-pending-disclosure.blocked .proposal-overview-heading {
+  color: var(--danger);
+}
+.proposal-pending-disclosure.clear .proposal-overview-heading {
+  color: var(--added);
+}
+.proposal-gate-stats {
+  flex: none;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: stretch;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text) 14%, transparent);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--background) 58%, transparent);
+}
+.proposal-gate-stat {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 3px;
+  padding: 1px 5px;
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.55;
+  white-space: nowrap;
+}
+.proposal-gate-stat + .proposal-gate-stat {
+  border-left: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+}
+.proposal-gate-stat strong {
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-gate-stat.attention,
+.proposal-gate-stat.attention strong {
+  color: var(--attention);
+}
+.proposal-gate-stat.danger,
+.proposal-gate-stat.danger strong {
+  color: var(--danger);
+}
+.proposal-pending-disclosure > .proposal-section-disclosure-body {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top-style: dashed;
+}
+
+/* 4. Live activity: a console-like strip with a tinted header and flat log rows. */
+.proposal-overview-details .proposal-activity-card {
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--text) 18%, transparent);
+  border-top: 2px solid color-mix(in srgb, var(--text) 46%, transparent);
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--text) 3%, var(--background));
+}
+.proposal-overview-details .proposal-activity-card > .proposal-section-head {
+  align-items: center;
+  padding: 8px 11px;
+  background: color-mix(in srgb, var(--text) 8%, var(--background));
+  border-bottom: 1px solid color-mix(in srgb, var(--text) 12%, transparent);
+}
+.proposal-activity-card .proposal-overview-heading {
+  color: var(--accent);
+}
+.proposal-activity-card.has-failure .proposal-overview-heading {
+  color: var(--danger);
+}
+.proposal-overview-details .proposal-activity-card .proposal-count-pill {
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--background) 68%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.proposal-overview-details .proposal-activity-card .proposal-activity-list {
+  max-height: 180px;
+  padding: 3px 10px 4px;
+  gap: 0;
+}
+.proposal-overview-details .proposal-activity-card .proposal-activity-row {
+  padding: 7px 2px;
+  border-radius: 0;
+  background: transparent;
+}
+.proposal-overview-details .proposal-activity-card .proposal-activity-row + .proposal-activity-row {
+  border-top: 1px solid var(--border);
+}
+
+/* 5. Roster: a capsule people strip with stacked avatars, separate from the block cards. */
+.proposal-overview-details .proposal-roster {
+  gap: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.proposal-overview-details .proposal-roster > summary {
+  gap: 8px;
+  min-height: 38px;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--group);
+  transition: background var(--hover), border-color var(--hover);
+}
+.proposal-overview-details .proposal-roster > summary:hover {
+  background: var(--field);
+  border-color: var(--stroke-strong);
+}
+.proposal-roster .proposal-overview-heading {
+  color: var(--secondary);
+}
+.proposal-roster-summary-tail {
+  min-width: 0;
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  overflow: hidden;
+}
+.proposal-overview-details .proposal-roster .proposal-disclosure-meta {
+  margin-left: 0;
+  min-width: 0;
+  color: var(--secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-roster-preview {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding-left: 4px;
+}
+.proposal-roster-preview .proposal-actor {
+  width: 18px;
+  height: 18px;
+  justify-content: center;
+  margin-left: -4px;
+  border-radius: 50%;
+  background: var(--background);
+  box-shadow: 0 0 0 1.5px var(--group);
+  overflow: hidden;
+}
+.proposal-roster-preview .proposal-actor:first-child {
+  margin-left: 0;
+}
+.proposal-roster-more {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-left: -4px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--field);
+  box-shadow: 0 0 0 1.5px var(--group);
+  color: var(--secondary);
+  font-size: 9px;
+  font-weight: 650;
+  line-height: 1;
+}
+.proposal-overview-details .proposal-roster > .proposal-section-disclosure-body {
+  margin-top: 6px;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--group);
+}
+
+@container proposal (max-width: 330px) {
+  .proposal-roster-preview {
+    display: none;
+  }
+  .proposal-gate-stat {
+    padding-right: 4px;
+    padding-left: 4px;
+  }
+}
+.proposal-draft-compose {
+  gap: 0;
+}
+.proposal-draft-compose > summary {
+  gap: 8px;
+}
+
+/* Sentence rows expand downward like an inline comment rail instead of becoming a multi-select target. */
+.proposal-paragraph {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proposal-sentence-block {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
+.proposal-sentence-row {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 2px;
+  border-radius: var(--radius-s);
+  transition: background var(--hover);
+}
+.proposal-sentence-row:hover,
+.proposal-sentence-row.expanded {
+  background: var(--group);
+}
+.proposal-sentence-row-button {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 7px;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  line-height: 1.7;
+  text-align: left;
+}
+.proposal-sentence-row-button .proposal-sentence-text {
+  flex: 1;
+  min-width: 0;
+}
+.proposal-sentence-row-button .proposal-sentence-version {
+  flex: none;
+  margin-top: 2px;
+  margin-left: 0;
+  vertical-align: top;
+}
+.proposal-sentence-row-button .proposal-sentence-note-count {
+  flex: none;
+  margin-top: 2px;
+  margin-left: 0;
+  vertical-align: top;
+}
+.proposal-sentence-note-count.resolved {
+  background: var(--field);
+  color: var(--tertiary);
+}
+.proposal-sentence-caret {
+  flex: none;
+  margin-top: 5px;
+}
+.proposal-sentence-row .proposal-sentence-edit {
+  flex: none;
+  margin-top: 5px;
+  margin-right: 2px;
+  opacity: 0.35;
+}
+.proposal-sentence-row:hover .proposal-sentence-edit,
+.proposal-sentence-row .proposal-sentence-edit:focus-visible {
+  opacity: 1;
+}
+
+.proposal-sentence-expansion {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 3px 0 9px 12px;
+  padding: 9px 10px;
+  border-left: 2px solid var(--border);
+  border-radius: 0 var(--radius-m) var(--radius-m) 0;
+  background: var(--group);
+}
+.proposal-sentence-expansion-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+.proposal-sentence-expansion-title {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-expansion-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.proposal-panel .styled-button.proposal-compact-button {
+  min-height: 26px;
+  padding: 0 9px;
+  font-size: 11px;
+}
+.proposal-inline-empty {
+  padding: 7px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.proposal-inline-note-list {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.proposal-inline-note {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--background);
+}
+.proposal-inline-note.finished {
+  opacity: 0.78;
+}
+.proposal-inline-note-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-inline-note-text {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-inline-note-basis {
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-inline-note-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Rewrite + character-level diff: the final sentence comes first, then inline old/new character marks. */
+.proposal-note-rewrite {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-note-rewrite-label {
+  color: var(--tertiary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-note-rewrite-text {
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-note-no-rewrite {
+  color: var(--tertiary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-char-diff {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+.proposal-char-diff.compact {
+  gap: 5px;
+  padding-top: 6px;
+}
+.proposal-diff-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.proposal-diff-title {
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.proposal-diff-legend {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+}
+.proposal-diff-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.proposal-diff-legend-item.modified { color: var(--attention); }
+.proposal-diff-legend-item.added { color: var(--added); }
+.proposal-diff-legend-item.deleted { color: var(--danger); }
+.proposal-diff-swatch {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 2px;
+}
+.proposal-diff-legend-item.modified .proposal-diff-swatch {
+  background: color-mix(in srgb, var(--attention) 24%, transparent);
+  box-shadow: inset 0 -1.5px 0 var(--attention);
+}
+.proposal-diff-legend-item.added .proposal-diff-swatch {
+  background: color-mix(in srgb, var(--added) 22%, transparent);
+  box-shadow: inset 0 -1.5px 0 var(--added);
+}
+.proposal-diff-legend-item.deleted .proposal-diff-swatch {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  box-shadow: inset 0 -1.5px 0 var(--danger);
+}
+.proposal-diff-unchanged {
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.35;
+}
+.proposal-diff-inline {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-s);
+  background: var(--background);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.95;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-char-diff.compact .proposal-diff-inline {
+  padding: 7px 9px;
+  line-height: 1.9;
+}
+.proposal-diff-inline .char-modified {
+  padding: 1px 3px;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--attention) 9%, transparent);
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-inline .char-modified-old {
+  color: var(--attention);
+  opacity: 0.8;
+  text-decoration: none;
+}
+.proposal-diff-inline .char-modified-arrow {
+  margin: 0 1px;
+  color: var(--attention);
+  font-size: 0.82em;
+  font-weight: 600;
+}
+.proposal-diff-inline .char-modified-new {
+  padding: 0 2px;
+  border-bottom: 2px solid var(--attention);
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--attention) 18%, transparent);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+}
+.proposal-diff-inline .char-added {
+  padding: 1px 2px;
+  border-bottom: 2px solid var(--added);
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--added) 17%, transparent);
+  color: var(--added);
+  font-weight: 600;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-inline .char-deleted {
+  padding: 1px 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-empty {
+  color: var(--tertiary);
+}
+.proposal-sentence-composer {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--background);
+}
+.proposal-sentence-composer-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.proposal-kind-switch {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  background: var(--field);
+}
+.proposal-kind-switch button {
+  padding: 2px 8px;
+  border: none;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+.proposal-kind-switch button.on {
+  background: var(--chip-on);
+  box-shadow: var(--chip-shadow);
+  color: var(--text);
+  font-weight: 600;
+}
+.proposal-rewrite-input {
+  min-height: 82px;
+}
+.proposal-composer-preview {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.proposal-orphan-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-reanchor-candidates {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px dashed var(--border);
+}
+.proposal-reanchor-row {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-reanchor-row > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* Discussion trigger mirrors the voting challenge hover popover, rendered as a floating dialog. */
+.proposal-discussion-trigger {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+.proposal-discussion-trigger-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 22px;
+  padding: 1px 6px 1px 3px;
+  border: none;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.35;
+  white-space: nowrap;
+  transition: background var(--hover), color var(--hover);
+}
+.proposal-discussion-trigger-button:hover,
+.proposal-discussion-trigger-button[aria-expanded='true'] {
+  background: var(--chat-button);
+  color: var(--text);
+}
+.proposal-discussion-avatars {
+  display: inline-flex;
+  align-items: center;
+  padding-left: 1px;
+}
+.proposal-discussion-avatars > * + * {
+  margin-left: -5px;
+}
+.proposal-discussion-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 14px;
+  height: 14px;
+  padding-inline: 3px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warning) 12%, var(--field));
+  color: var(--attention);
+  font-size: 9px;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-discussion-popover {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border-radius: 14px;
+  background: var(--surface);
+  box-shadow: inset 0 0 0 1px var(--border), var(--shadow-m);
+  overflow: hidden;
+  animation: proposal-popover-in 140ms ease both;
+}
+.proposal-discussion-popover-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+.proposal-discussion-title {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proposal-discussion-title strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-discussion-close {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  display: grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+}
+.proposal-discussion-close:hover {
+  background: var(--field);
+  color: var(--text);
+}
+.proposal-discussion-messages {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-right: 2px;
+}
+.proposal-thread-message {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+.proposal-thread-message.left {
+  justify-content: flex-start;
+  padding-right: 22px;
+}
+.proposal-thread-message.right {
+  justify-content: flex-end;
+  padding-left: 22px;
+}
+.proposal-thread-copy {
+  min-width: 0;
+  max-width: calc(100% - 26px);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.proposal-thread-message.right .proposal-thread-copy {
+  align-items: flex-end;
+  text-align: right;
+}
+.proposal-thread-author {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.35;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-thread-bubble {
+  max-width: 100%;
+  padding: 6px 8px;
+  border-radius: var(--radius-m);
+  background: var(--chat-agent);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-thread-message.right .proposal-thread-bubble {
+  background: var(--chat-user);
+}
+.proposal-thread-empty {
+  padding: 12px 6px;
+  color: var(--tertiary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.proposal-discussion-popover-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--border);
+}
+@keyframes proposal-popover-in {
+  from { opacity: 0; transform: translateY(3px) scale(0.98); }
+  to { opacity: 1; transform: translateY(0) scale(1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .proposal-discussion-popover {
+    animation: none;
+  }
+}
+@container proposal (max-width: 470px) {
+  .proposal-sentence-expansion {
+    margin-left: 4px;
+    padding: 8px;
+  }
+  .proposal-inline-note-head {
+    gap: 4px;
+  }
+}
+
+/* Automatic proposal orchestration, clause-level targets and sequential writer/challenger discussion. */
+.proposal-auto-header {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+.proposal-auto-pill {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 0 8px;
+  border-radius: 999px;
+  background: var(--group);
+  color: var(--secondary);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.proposal-auto-pill.running {
+  background: color-mix(in srgb, var(--added) 10%, var(--field));
+  color: var(--text);
+}
+.proposal-auto-pill.failed {
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+}
+.proposal-auto-retry {
+  flex: none;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--secondary);
+  padding: 3px 5px;
+  font-size: 10.5px;
+  line-height: 1.25;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.proposal-auto-retry:hover:not(:disabled) { color: var(--text); }
+.proposal-auto-primary {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-s);
+  background: var(--group);
+  color: var(--text);
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+.proposal-auto-discussion {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.proposal-auto-panel {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.proposal-auto-panel.compact { margin-top: 2px; }
+
+.proposal-clause-picker {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--field);
+}
+.proposal-clause-option {
+  min-width: 0;
+  max-width: 100%;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--secondary);
+  padding: 3px 7px;
+  font-size: 10.5px;
+  line-height: 1.35;
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.proposal-clause-option:hover { color: var(--text); }
+.proposal-clause-option.on {
+  background: var(--chip-on);
+  box-shadow: var(--chip-shadow);
+  color: var(--text);
+  font-weight: 600;
+}
+.proposal-span-target {
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-bottom: 5px;
+  border-bottom: 1px dashed var(--border);
+}
+.proposal-span-text {
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--attention) 10%, transparent);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-issue-scopes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-span-chip {
+  min-width: 0;
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--attention) 11%, transparent);
+  color: var(--attention);
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.proposal-discussion-order {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-discussion-order.compact { gap: 4px; }
+.proposal-order-chip {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 100%;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.proposal-order-chip.challenger {
+  background: color-mix(in srgb, var(--attention) 11%, transparent);
+  color: var(--attention);
+}
+.proposal-order-chip.writer {
+  background: var(--group);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.proposal-role-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  white-space: nowrap;
+}
+.proposal-role-badge.writer {
+  background: var(--group);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+.proposal-role-badge.challenger {
+  background: color-mix(in srgb, var(--attention) 12%, transparent);
+  color: var(--attention);
+}
+.proposal-role-badge.owner {
+  background: color-mix(in srgb, var(--chat-user) 72%, transparent);
+  color: var(--text);
+}
+.proposal-message-index {
+  color: var(--tertiary);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+.proposal-message-reply {
+  min-width: 0;
+  max-width: 100%;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proposal-turn-status {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+}
+.proposal-turn-status strong { color: var(--text); font-weight: 600; }
+.proposal-owner-discussion {
+  border-top: 1px dashed var(--border);
+  padding-top: 5px;
+}
+.proposal-owner-discussion > summary {
+  cursor: pointer;
+  list-style: none;
+  color: var(--secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  user-select: none;
+}
+.proposal-owner-discussion > summary::-webkit-details-marker { display: none; }
+.proposal-owner-discussion > summary::before {
+  content: '▸';
+  margin-right: 5px;
+  color: var(--tertiary);
+}
+.proposal-owner-discussion[open] > summary::before { content: '▾'; }
+.proposal-owner-discussion .proposal-discussion-compose { margin-top: 7px; }
+
+.proposal-escalation-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, var(--attention) 24%, var(--border));
+  border-radius: var(--radius-s);
+  background: color-mix(in srgb, var(--attention) 9%, transparent);
+  color: var(--attention);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.proposal-escalation-banner > svg { flex: none; margin-top: 1px; }
+.proposal-escalation-banner strong {
+  display: block;
+  color: var(--attention);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+.proposal-escalation-banner span {
+  display: block;
+  color: var(--secondary);
+}
+.proposal-escalation-banner.rejected {
+  border-color: color-mix(in srgb, var(--danger) 25%, var(--border));
+  background: color-mix(in srgb, var(--danger) 8%, transparent);
+  color: var(--danger);
+}
+.proposal-escalation-banner.rejected strong { color: var(--danger); }
+.proposal-thread-reply {
+  display: block;
+  color: var(--tertiary);
+  font-size: 9.5px;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.proposal-thread-message.right .proposal-thread-reply { text-align: right; }
+.proposal-thread-author {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.proposal-thread-message.right .proposal-thread-author { justify-content: flex-end; }
+
+@container proposal (max-width: 470px) {
+  .proposal-auto-header { width: 100%; justify-content: flex-start; }
+  .proposal-auto-pill { white-space: normal; }
+  .proposal-message-head { align-items: flex-start; }
+  .proposal-message-reply { flex-basis: 100%; white-space: normal; }
+  .proposal-auto-primary { width: 100%; }
+}
+
+/* Structured annotation language: separate challenge, basis and suggestion, with a compact two-row diff. */
+.proposal-annotation-sections {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.proposal-annotation-part {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: 8px;
+}
+.proposal-annotation-part-head {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+.proposal-part-label {
+  color: var(--tertiary);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+}
+.proposal-part-text {
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 1.58;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-part-text.muted {
+  color: var(--secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+}
+.proposal-annotation-part.question {
+  border-left: 2px solid color-mix(in srgb, var(--attention) 55%, var(--border));
+  background: var(--field);
+}
+.proposal-annotation-part.question .proposal-part-label { color: var(--attention); }
+.proposal-annotation-part.basis {
+  padding: 5px 8px;
+  border: 1px dashed var(--border);
+  background: transparent;
+}
+.proposal-annotation-part.basis .proposal-part-label { color: var(--secondary); }
+.proposal-annotation-part.suggestion {
+  gap: 5px;
+  padding: 8px 9px;
+  border: 1px solid color-mix(in srgb, var(--added) 20%, var(--border));
+  background: color-mix(in srgb, var(--added) 4%, var(--background));
+}
+.proposal-annotation-part.suggestion .proposal-part-label { color: var(--added); }
+.proposal-suggestion-text {
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.62;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.proposal-diff-disclosure {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  overflow: hidden;
+}
+.proposal-diff-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--secondary);
+  font-size: 10px;
+  line-height: 1.4;
+  user-select: none;
+}
+.proposal-diff-disclosure > summary::-webkit-details-marker { display: none; }
+.proposal-diff-summary-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--secondary);
+  font-weight: 600;
+}
+.proposal-diff-summary-title::before {
+  content: '▸';
+  color: var(--tertiary);
+  font-weight: 400;
+}
+.proposal-diff-disclosure[open] > summary .proposal-diff-summary-title::before { content: '▾'; }
+.proposal-diff-summary-counts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 7px;
+  font-size: 9.5px;
+  font-weight: 500;
+}
+.proposal-diff-summary-counts .modified { color: var(--attention); }
+.proposal-diff-summary-counts .added { color: var(--added); }
+.proposal-diff-summary-counts .deleted { color: var(--danger); }
+.proposal-diff-grid {
+  display: flex;
+  flex-direction: column;
+  border-top: 1px solid var(--border);
+}
+.proposal-diff-row {
+  min-width: 0;
+  display: grid;
+  grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start;
+  gap: 7px;
+  padding: 7px 8px;
+}
+.proposal-diff-row + .proposal-diff-row { border-top: 1px solid var(--border); }
+.proposal-diff-row.original { background: color-mix(in srgb, var(--danger) 3.5%, var(--background)); }
+.proposal-diff-row.revised { background: color-mix(in srgb, var(--added) 4.5%, var(--background)); }
+.proposal-diff-row-label {
+  padding-top: 1px;
+  color: var(--tertiary);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+.proposal-diff-row-text {
+  min-width: 0;
+  color: var(--text);
+  font-size: 12px;
+  line-height: 1.75;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-diff-row-text .char-deleted {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--danger) 15%, transparent);
+  color: var(--danger);
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-row-text .char-modified-old {
+  padding: 0 2px;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--attention) 13%, transparent);
+  color: var(--attention);
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-row-text .char-modified-new {
+  padding: 0 2px;
+  border-bottom: 2px solid var(--attention);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--attention) 18%, transparent);
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-diff-row-text .char-added {
+  padding: 0 2px;
+  border-bottom: 2px solid var(--added);
+  border-radius: 3px 3px 0 0;
+  background: color-mix(in srgb, var(--added) 15%, transparent);
+  color: var(--added);
+  font-weight: 600;
+  text-decoration: none;
+  box-decoration-break: clone;
+  -webkit-box-decoration-break: clone;
+}
+.proposal-char-diff.compact .proposal-diff-row { padding: 6px 7px; }
+.proposal-char-diff.compact .proposal-diff-row-text { font-size: 11.5px; }
+.proposal-diff-unchanged {
+  color: var(--tertiary);
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+@container proposal (max-width: 470px) {
+  .proposal-diff-row { grid-template-columns: 34px minmax(0, 1fr); gap: 5px; padding: 6px; }
+  .proposal-diff-disclosure > summary { align-items: flex-start; }
+  .proposal-annotation-part { padding: 6px 7px; }
+}
+
+/* Simplified issue detail: quiet discussion/history, separated proposal section, two-row add/delete comparison. */
+.proposal-issue-window-actions {
+  justify-content: space-between;
+}
+.proposal-issue-window-actions .proposal-field-hint {
+  flex: 1;
+  margin-right: auto;
+  text-align: left;
+}
+.proposal-issue-window-actions .styled-button {
+  margin-left: auto;
+}
+.proposal-discussion-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.proposal-discussion-add {
+  width: 24px;
+  height: 24px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: var(--field);
+  color: var(--secondary);
+}
+.proposal-discussion-add:hover,
+.proposal-discussion-add.on {
+  background: var(--group);
+  color: var(--text);
+  border-color: var(--stroke-strong);
+}
+.proposal-issue-history {
+  margin-top: 1px;
+}
+.proposal-issue-history > summary {
+  padding: 5px 2px;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tertiary);
+  font-size: 11px;
+  font-weight: 500;
+}
+.proposal-issue-history > summary:hover {
+  color: var(--secondary);
+}
+.proposal-issue-history > summary .proposal-disclosure-title {
+  font-weight: 500;
+}
+.proposal-issue-history > summary .proposal-disclosure-title::before {
+  font-size: 9px;
+  color: var(--tertiary);
+}
+.proposal-issue-history[open] > summary {
+  margin-bottom: 4px;
+}
+.proposal-issue-danger-row {
+  display: flex;
+  align-items: center;
+  padding-top: 2px;
+}
+.proposal-issue-danger-row .styled-button {
+  min-height: 30px;
+  padding: 0 12px;
+  font-size: 12px;
+}
+.proposal-subsection.proposal-submission-section {
+  padding: 11px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-m);
+  background: var(--field);
+}
+
+.proposal-diff-compare {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--background);
+  overflow: hidden;
+}
+.proposal-diff-compare .proposal-diff-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--field);
+}
+.proposal-diff-counts {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+  font-size: 9.5px;
+  font-weight: 500;
+}
+.proposal-diff-counts .deleted { color: var(--danger); }
+.proposal-diff-counts .added { color: var(--added); }
+.proposal-diff-compare .proposal-diff-grid { border-top: 0; }
+
+/* Plain sentences stay static; only annotated sentences expand. */
+.proposal-sentence-row.static,
+.proposal-sentence-row.static:hover {
+  background: transparent;
+}
+.proposal-sentence-static-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  padding: 6px 7px;
+  color: var(--text);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+.proposal-sentence-static-main .proposal-sentence-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.proposal-sentence-static-main .proposal-sentence-version {
+  flex: none;
+  margin-top: 2px;
+  margin-left: 0;
+  vertical-align: top;
+}
+.proposal-sentence-inline-action {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-top: 5px;
+  margin-right: 2px;
+  display: inline-grid;
+  place-items: center;
+  padding: 0;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--tertiary);
+  opacity: 0;
+  transition: opacity var(--hover), background var(--hover), color var(--hover);
+}
+.proposal-sentence-row.static:hover .proposal-sentence-inline-action,
+.proposal-sentence-inline-action:focus-visible {
+  opacity: 1;
+  background: var(--field);
+  color: var(--text);
+}
+.proposal-sentence-inline-action:disabled {
+  opacity: 0;
+  pointer-events: none;
+}
+@media (hover: none) {
+  .proposal-sentence-inline-action { opacity: 0.55; }
+}
+.proposal-inline-note-issue-actions {
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}

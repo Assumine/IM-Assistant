@@ -14,6 +14,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, unquote, urlsplit
 
+import paths
+import plugin_worker
+import proposals
 from models import Models
 from device_terminal import METHODS as TERMINAL_METHODS
 from security import (
@@ -96,6 +99,10 @@ ROUTES = (
     ("PATCH", r"/api/bots/([\w-]+)", "update_bot"),
     ("POST", r"/api/bots/([\w-]+)/promote", "promote"),
     ("POST", r"/api/bots/([\w-]+)/direct", "direct"),
+    ("GET", r"/api/groups/([\w-]+)/context/items", "group_context_items"),
+    ("POST", r"/api/groups/([\w-]+)/context/items", "confirm_group_context"),
+    ("DELETE", r"/api/groups/([\w-]+)/context/items/([\w-]+)", "revoke_group_context"),
+    ("GET", r"/api/groups/([\w-]+)/context/sources/([\w-]+)", "group_context_source"),
     ("POST", r"/api/groups", "create_group"),
     ("PATCH", r"/api/groups/([\w-]+)", "update_group"),
     ("DELETE", r"/api/groups/([\w-]+)", "delete_group"),
@@ -205,11 +212,28 @@ class LocalRequest(BaseHTTPRequestHandler):
                 self.logout(redirect=True)
                 return
 
+            if self.command == "POST" and (device_request := re.fullmatch(
+                    r"/api/pc/([A-Za-z0-9_-]{1,64})/(poll|start|finish)", path)):
+                device, operation = device_request.groups()
+                dispatch = self.server.workspace.pc
+                dispatch.authenticate(device, self.headers.get("Authorization", ""))
+                self.json_response(dispatch.exchange(device, operation, self.read_payload()))
+                return
+
             if not self.is_authenticated():
                 if self.command == "GET" and not path.startswith("/api/"):
                     self.redirect_response("/login")
                     return
                 raise ApiError("需要登录", 401)
+
+            if match := re.fullmatch(r"/api/tasks/([a-f0-9]{32})(/stop)?", path):
+                dispatch = self.server.workspace.pc
+                if self.command == "GET" and not match[2]:
+                    self.json_response(dispatch.get(match[1]))
+                    return
+                if self.command == "POST" and match[2]:
+                    self.json_response(dispatch.stop(match[1], self.read_payload()))
+                    return
 
             if self.command == "POST" and (match := re.fullmatch(r"/api/details/([a-zA-Z]+)", path)):
                 method = match[1]
@@ -260,6 +284,25 @@ class LocalRequest(BaseHTTPRequestHandler):
                     result = getattr(self.server.workspace.voting, action)(*arguments)
                     if action == "get" and url.query and not self.is_authenticated():
                         raise ApiError("需要登录", 401)
+                    self.json_response(result)
+                    return
+
+            for method, pattern, action in proposals.ROUTES:
+                if self.command == method and (match := re.fullmatch(pattern, path)):
+                    payload = self.read_payload(100_000) if method == "POST" else None
+                    if action == "get" and url.query:
+                        revision = re.fullmatch(r"after=([0-9]{1,12})", url.query)
+                        if not revision:
+                            raise ApiError("需要有效的方案版本号 after")
+                        payload = {"after": int(revision[1])}
+                    result = getattr(self.server.workspace.proposals, action)(*match.groups(), payload)
+                    self.json_response(result)
+                    return
+
+            for method, pattern, action in paths.ROUTES:
+                if self.command == method and (match := re.fullmatch(pattern, path)):
+                    payload = self.read_payload(300_000)
+                    result = getattr(self.server.workspace.paths, action)(*match.groups(), payload)
                     self.json_response(result)
                     return
 
@@ -595,16 +638,24 @@ def main():
         print("模型、Threads、工作流与 Bot 文件沙盒已启用。关闭此窗口可结束服务。", flush=True)
         if frontend and not args.no_browser:
             webbrowser.open(address)
+        workspace.paths.recover()
         workspace.research.recover()
         workspace.sandbox_flow.recover()
         workspace.voting.start()
+        workspace.proposals.start()
+        workspace.paths.plugins.start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             pass
         finally:
+            workspace.paths.plugins.closed.set()
             workspace.voting.close()
+            workspace.proposals.close()
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--plugin-worker"]:
+        plugin_worker.main()
+    else:
+        main()

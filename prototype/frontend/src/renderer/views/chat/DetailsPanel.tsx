@@ -21,6 +21,7 @@ import { DevServersSection } from './DevServersSection'
 import { closeTerminal } from './TerminalTab'
 import { MultiTab, multiTabViews, PanelPane, type PaneView } from './PanelPane'
 import { ThreadChat } from './ThreadChat'
+import { GroupPcTasks } from './PcTaskCard'
 import { NO_BAR_SLOTS, WindowBarSlots } from '../WindowBar'
 import { WorkTimeline } from './WorkTimeline'
 import '../bots/bots.css'
@@ -122,6 +123,7 @@ export function DetailsPanel({ botId, routineId, editGroup, openArtifact, openCa
               </Button>}
               {showingGroupLibrary ? <LibraryView botId={botId} openArtifact={openArtifact} /> : (
                 <>
+                  <GroupPcTasks group={bot} />
                   <GroupVotingCard group={bot} />
                   <GroupMembersList group={bot} editGroup={editGroup} />
                 </>

@@ -1,0 +1,32 @@
+{
+  "name": "read-note",
+  "version": "1.0.0",
+  "input": {
+    "type": "object",
+    "properties": {},
+    "required": [],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "file",
+      "fn": "read",
+      "in": {
+        "path": "notes/current.txt"
+      },
+      "out": "text"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  }
+}

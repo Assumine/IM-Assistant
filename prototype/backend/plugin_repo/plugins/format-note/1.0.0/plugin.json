@@ -1,0 +1,39 @@
+{
+  "name": "format-note",
+  "version": "1.0.0",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "template",
+      "fn": "render",
+      "in": {
+        "template": "研究笔记\n{{text}}",
+        "text": "$input.text"
+      },
+      "out": "text"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  }
+}

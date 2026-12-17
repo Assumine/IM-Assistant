@@ -1,5 +1,8 @@
 /** The server-managed four-model voting protocol. The backend owns every phase transition and ballot. */
 export const VOTING_PHASES = [
+  'draft',
+  'quality_review',
+  'quality_correction',
   'submission',
   'abstention_1',
   'ballot_1',
@@ -7,6 +10,7 @@ export const VOTING_PHASES = [
   'challenge_review',
   'reply',
   'reply_review',
+  'revision',
   'campaign',
   'campaign_review',
   'abstention_2',
@@ -20,6 +24,9 @@ export type VotingStatus = 'running' | 'awaiting_human' | 'complete' | 'stopped'
 export const voteEnded = (status: VotingStatus) => status === 'complete' || status === 'stopped'
 
 export const VOTING_PHASE_LABELS: Record<VotingPhase, string> = {
+  draft: '起草结论',
+  quality_review: '质量审查',
+  quality_correction: '草稿修正',
   submission: '提交结论',
   abstention_1: '首轮表态',
   ballot_1: '第一轮投票',
@@ -27,6 +34,7 @@ export const VOTING_PHASE_LABELS: Record<VotingPhase, string> = {
   challenge_review: '质疑审核',
   reply: '回复',
   reply_review: '回复审核',
+  revision: '回复后修订',
   campaign: '竞选',
   campaign_review: '竞选审核',
   abstention_2: '次轮表态',
@@ -100,6 +108,10 @@ export interface VotingSession {
   submitted_item_count: number
   /** Items removed by a human violation decision, with `report_id` back to the report. */
   exits: VotingRecord[]
+  /** Accepted post-reply revisions, oldest first. */
+  revisions: VotingRecord[]
+  /** Protocol 2 adds private drafting, versioned entries and correction before the first ballot. */
+  protocol: 1 | 2
 }
 
 export const asRecord = (value: unknown): VotingRecord =>
@@ -124,6 +136,11 @@ export const fieldNumber = (row: VotingRecord, key: string, fallback = 0) => {
 
 const phaseOf = (value: unknown): VotingPhase =>
   typeof value === 'string' && (VOTING_PHASES as readonly string[]).includes(value) ? value as VotingPhase : 'submission'
+
+export const PRIVATE_VOTING_PHASES = ['draft', 'quality_review', 'quality_correction'] as const
+export const isPrivateVotingPhase = (phase: VotingPhase) => (PRIVATE_VOTING_PHASES as readonly VotingPhase[]).includes(phase)
+export const VERSIONED_VOTING_PHASES = ['draft', 'quality_review', 'quality_correction', 'revision'] as const
+export const isVersionedVotingPhase = (phase: VotingPhase) => (VERSIONED_VOTING_PHASES as readonly VotingPhase[]).includes(phase)
 
 const statusOf = (value: unknown): VotingStatus =>
   value === 'awaiting_human' || value === 'complete' || value === 'stopped' ? value : 'running'
@@ -197,6 +214,12 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
   const rounds = asRecord(raw.rounds)
   const submissions = asRecord(raw.submissions)
   const result = raw.result === null || raw.result === undefined ? null : asRecord(raw.result)
+  const items = asRows(raw.items)
+  const phase = statusOf(raw.status) === 'complete' ? 'complete' : phaseOf(raw.phase)
+  const protocol = raw.protocol === 2 || isVersionedVotingPhase(phase)
+    || items.some((item) => fieldNumber(item, 'version', 1) > 1)
+    || Object.values(rounds).some((round) => Object.keys(asRecord(asRecord(round).item_versions)).length > 0)
+    || asRows(raw.revisions).length > 0 ? 2 : 1
   const ids = (value: unknown) => Array.isArray(value)
     ? value.filter((id): id is string => typeof id === 'string' && Boolean(id.trim()))
     : []
@@ -218,7 +241,7 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     group_id: fieldText(raw, 'group_id', 'groupId'),
     topic: fieldText(raw, 'topic') || '未命名投票',
     participants,
-    phase: statusOf(raw.status) === 'complete' ? 'complete' : phaseOf(raw.phase),
+    phase,
     status: statusOf(raw.status),
     mode: fieldText(raw, 'mode') || 'collect',
     deadline: typeof raw.deadline === 'string' && raw.deadline.trim() ? raw.deadline : null,
@@ -237,7 +260,7 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     },
     pending_report_id: fieldText(raw, 'pending_report_id') || null,
     submissions: Object.fromEntries(Object.entries(submissions).map(([key, item]) => [key, asRecord(item)])),
-    items: asRows(raw.items),
+    items,
     rounds: Object.fromEntries(Object.entries(rounds).flatMap(([key, item]) => {
       const round = asRecord(item)
       return Object.keys(round).length ? [[key, round]] : []
@@ -255,6 +278,8 @@ export function normalizeVotingSession(value: unknown): VotingSession | null {
     initiator_bot_id: fieldText(raw, 'initiator_bot_id', 'initiatorBotId') || null,
     submitted_item_count: fieldNumber(raw, 'submitted_item_count'),
     exits: asRows(raw.exits),
+    revisions: asRows(raw.revisions),
+    protocol,
   }
 }
 
@@ -271,3 +296,39 @@ export const isReviewPhase = (phase: VotingPhase) =>
   phase === 'challenge_review' || phase === 'reply_review' || phase === 'campaign_review'
 
 export const phaseIndex = (phase: VotingPhase) => Math.max(0, VOTING_PHASES.indexOf(phase))
+
+export const itemVersion = (item: VotingRecord) => fieldNumber(item, 'version', 1) || 1
+
+export function roundItemVersion(session: VotingSession, round: string, itemId: string) {
+  return fieldNumber(asRecord(asRecord(session.rounds[round]).item_versions), itemId, itemVersion(asRecord(session.items.find((item) => fieldText(item, 'id') === itemId))))
+}
+
+export function roundItemText(session: VotingSession, round: string, itemId: string) {
+  const text = asRecord(asRecord(session.rounds[round]).item_texts)[itemId]
+  return typeof text === 'string' && text ? text : fieldText(session.items.find((item) => fieldText(item, 'id') === itemId) ?? {}, 'text', 'content', 'summary') || itemId
+}
+
+/** The text a participant saw at a recorded item version, falling back to current text for legacy records. */
+export function itemTextAtVersion(session: VotingSession, itemId: string, version?: number) {
+  const item = session.items.find((row) => fieldText(row, 'id') === itemId)
+  if (!item) return itemId
+  const current = itemVersion(item)
+  if (version === undefined || version === current) return fieldText(item, 'text', 'content', 'summary') || itemId
+  for (const round of ['1', '2']) {
+    if (roundItemVersion(session, round, itemId) === version) return roundItemText(session, round, itemId)
+  }
+  const to = session.revisions.find((row) => fieldText(row, 'item_id') === itemId && fieldNumber(row, 'to_version') === version)
+  if (to) return fieldText(to, 'after')
+  const from = session.revisions.find((row) => fieldText(row, 'item_id') === itemId && fieldNumber(row, 'from_version') === version)
+  if (from) return fieldText(from, 'before')
+  return fieldText(item, 'text', 'content', 'summary') || itemId
+}
+
+/** An unclarified reply keeps an active item eligible, or records one that actually reached round two. */
+export function unclarifiedItemLabel(session: VotingSession, itemId: string) {
+  const item = session.items.find((row) => fieldText(row, 'id') === itemId)
+  if (!item || !session.replies.some((reply) => fieldText(reply, 'item_id') === itemId && fieldText(reply, 'disposition') === 'unclarified')) return ''
+  const state = fieldText(item, 'state', 'status') || 'active'
+  const inSecondRound = Object.hasOwn(asRecord(asRecord(session.rounds['2']).item_versions), itemId)
+  return state === 'active' || inSecondRound ? '未澄清 · 次轮仍为有效候选' : '未澄清'
+}

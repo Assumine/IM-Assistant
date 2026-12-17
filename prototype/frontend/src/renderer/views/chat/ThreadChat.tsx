@@ -41,6 +41,7 @@ import { WorkingTransition } from './WorkingTransition'
 import { WhereCopy } from './WorkWhere'
 import { UsageRing } from './UsageRing'
 import { PullChip } from './PullChip'
+import { PcTaskCard } from './PcTaskCard'
 import { useThreadPr } from './use-thread-pr'
 import { Mine, ThreadReadFailed, Told, useThreadEntries } from './WorkThreadTranscript'
 import './chat.css'
@@ -82,8 +83,8 @@ export function ThreadChat({ bot, task, openChat }: { bot: Bot; task: WorkTask; 
   )
   // The card it waits on is the bot's chat's, maybe further back than the pages loaded: read back to it.
   useEffect(() => {
-    if (task.status === 'needsYou' && !task.research) void store.cardOf(bot.id, task.id).catch((e: unknown) => store.setError(e instanceof Error ? e.message : String(e)))
-  }, [store, bot.id, task.id, task.status, task.research?.runId])
+    if (!task.pc && task.status === 'needsYou' && !task.research) void store.cardOf(bot.id, task.id).catch((e: unknown) => store.setError(e instanceof Error ? e.message : String(e)))
+  }, [store, bot.id, task.id, task.status, task.research?.runId, task.pc])
   const [artifactId, setArtifactId] = useState<string | null>(null)
   const [panelOpen, setPanelOpen] = useState(false)
   const [panelFilled, setPanelFilled] = useState(false)
@@ -184,7 +185,7 @@ export function ThreadChat({ bot, task, openChat }: { bot: Bot; task: WorkTask; 
           loadOlder={async () => {}}
           intro={failed ? null : fetched ? <Text as="div" size="footnote" tone="tertiary" className="work-thread-note">{tr('Nothing yet.')}</Text> : <div className="work-thread-note" aria-label={tr('Loading')}><Spinner /></div>}
           row={row}
-          working={<>
+          working={task.pc ? <PcTaskCard task={task} /> : <>
             {failed ? <ThreadReadFailed error={error} retry={retry} /> : null}
             <WorkingTransition bot={working} visible={live && task.research?.phase !== 'approval'} steps={steps} />
           </>}

@@ -4,11 +4,12 @@ import re
 import secrets
 import sys
 from datetime import datetime, timezone
+from difflib import SequenceMatcher
 from threading import Event, Lock, Thread
 from time import time
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from models import ModelError
+from models import ModelError, context_excerpt
 
 
 PARTICIPANT_COUNT = 4
@@ -20,6 +21,13 @@ PHASES = (
     "submission", "abstention_1", "ballot_1", "challenge", "challenge_review",
     "reply", "reply_review", "campaign", "campaign_review", "abstention_2", "ballot_2", "complete",
 )
+VERSIONED_PHASES = (
+    "draft", "quality_review", "quality_correction", "abstention_1", "ballot_1", "challenge",
+    "reply", "revision", "campaign", "campaign_review", "abstention_2", "ballot_2", "complete",
+)
+PRIVATE_PHASES = {"draft", "quality_review", "quality_correction"}
+EDITABLE_PHASES = {"draft", "quality_correction", "revision"}
+VERSIONED_CONCLUSION_LENGTH = 100
 CLAUSES = {
     "challenge": {"C1": "借质疑宣传自己的条目", "C2": "借质疑请求投票", "C3": "无关贬损"},
     "reply": {"R1": "在回复中附加自我拉票", "R2": "在回复中请求改票"},
@@ -78,12 +86,44 @@ def utc(timestamp):
     return datetime.fromtimestamp(timestamp, timezone.utc).isoformat(timespec="milliseconds") if timestamp is not None else None
 
 
+class FixedOptionBallot:
+    """Single-choice voting over existing options and a frozen roster."""
+
+    @staticmethod
+    def create(issue_id, options, voters, deadline):
+        require(len(voters) > 0 and len(voters) == len(set(voters)), "表决名单无效")
+        require(len(options) >= 2 and len({row["id"] for row in options}) == len(options), "固定选项无效")
+        return {"id": uuid4().hex, "issue_id": issue_id, "options": options, "voters": voters[:],
+                "ballots": {}, "counts": {}, "threshold": len(voters) // 2 + 1, "status": "open",
+                "winner_id": None, "deadline": deadline}
+
+    @staticmethod
+    def cast(vote, actor, option_id, clock):
+        require(actor in vote["voters"], "当前成员无投票权", 403)
+        require(option_id is None or any(option["id"] == option_id for option in vote["options"]), "请选择已冻结的选项")
+        if actor in vote["ballots"]:
+            require(vote["ballots"][actor] == option_id, "选票已经提交", 409)
+            return False
+        require(vote["status"] == "open" and vote["deadline"] > clock, "本轮投票已截止", 409)
+        vote["ballots"][actor] = option_id
+        return True
+
+    @staticmethod
+    def close(vote):
+        counts = {option["id"]: 0 for option in vote["options"]}
+        for option_id in vote["ballots"].values():
+            if option_id is not None:
+                counts[option_id] += 1
+        winner = next((key for key, count in counts.items() if count >= vote["threshold"]), None)
+        vote.update(counts=counts, winner_id=winner, status="decided" if winner else "unresolved")
+
+
 class VotingSession:
     def __init__(self, data):
         self.d = data
 
     @classmethod
-    def create(cls, group_id, topic, bots, seconds, now, discussion=None):
+    def create(cls, group_id, topic, bots, seconds, now, discussion=None, *, protocol=2):
         require(len(bots) == PARTICIPANT_COUNT and len({bot["id"] for bot in bots}) == PARTICIPANT_COUNT,
                 "投票必须由四名不同 Bot 参与")
         session = cls({
@@ -93,8 +133,14 @@ class VotingSession:
             "campaigns": [], "reports": [], "exits": [], "rejections": [], "result": None,
             "discussion": discussion or [], "revision": 1,
         })
-        session.move("submission", now)
+        if protocol == 2:
+            session.d.update(protocol=2, drafts={}, valid_drafts={}, quality_flags=[], revisions=[])
+        session.move("draft" if protocol == 2 else "submission", now)
         return session
+
+    @property
+    def versioned(self):
+        return self.d.get("protocol") == 2
 
     @property
     def phase(self):
@@ -112,12 +158,25 @@ class VotingSession:
     def move(self, phase, now, mode="collect"):
         self.d.update(phase=phase, mode=mode, token=self.d["token"] + 1,
                       deadline=now + self.d["phase_seconds"], inputs={}, failures={}, working={}, received={})
+        if self.versioned and phase.startswith("ballot"):
+            self.bind_ballot_items(self.d["rounds"][phase[-1]])
+
+    def bind_ballot_items(self, round_data):
+        active = [item for item in self.d["items"].values() if item["state"] == "active"]
+        round_data.setdefault("item_versions", {item["id"]: item["version"] for item in active})
+        round_data.setdefault("item_texts", {item["id"]: item["text"] for item in active})
 
     def actors(self):
         if self.d["status"] != "running":
             return []
         if self.d["mode"] == "report_votes":
             return [actor for actor in self.participants if actor != self.panel["accused_id"]]
+        if self.phase == "quality_review":
+            return self.participants[:1] if self.d["items"] else []
+        if self.phase == "quality_correction":
+            return [actor for actor in self.participants if self.quality_targets(actor)]
+        if self.phase == "revision":
+            return [actor for actor in self.participants if self.revision_targets(actor)]
         if self.phase.startswith("ballot"):
             if not any(item["state"] == "active" for item in self.d["items"].values()):
                 return []
@@ -147,12 +206,53 @@ class VotingSession:
     def campaign_choices(self, actor):
         own, _ = self.candidates(actor)
         counts = self.d["rounds"]["1"]["counts"]
-        return [item_id for item_id in own if not counts.get(item_id, {}).get("common_priority")]
+        return [item_id for item_id in own if not (self.current_first(item_id) and counts.get(item_id, {}).get("common_priority"))]
+
+    def current_first(self, item_id):
+        return self.d["items"][item_id].get("version", 1) == self.d["rounds"]["1"].get("item_versions", {}).get(item_id, 1)
+
+    def quality_targets(self, actor):
+        return {row["item_id"] for row in self.d["quality_flags"]
+                if self.d["items"][row["item_id"]]["author_id"] == actor}
+
+    def quality_order(self):
+        return sorted(self.d["items"], key=lambda key: self.d["submissions"][self.d["items"][key]["author_id"]]["at"])
+
+    def revision_targets(self, actor):
+        return {row["item_id"] for row in self.d["replies"] if row["author_id"] == actor
+                and row.get("disposition") == "clarify" and self.d["items"][row["item_id"]]["state"] == "active"}
 
     def report_sources(self, actor):
         phase = self.phase.removesuffix("_review")
-        sources = self.d[{"challenge": "challenges", "reply": "replies", "campaign": "campaigns"}[phase]]
+        names = {"challenge": "challenges", "reply": "replies", "campaign": "campaigns"}
+        if self.versioned and phase == "campaign":
+            sources = [{**row, "source_phase": name} for name, key in names.items() for row in self.d[key]]
+        else:
+            sources = self.d[names[phase]]
         return {entry["id"]: entry for entry in sources if entry["author_id"] != actor and not entry.get("unanswered")}
+
+    @staticmethod
+    def conclusion(value, label):
+        require(isinstance(value, str) and value.strip() and not re.search(r"[\x00\ud800-\udfff]", value),
+                f"{label}缺少有效正文")
+        value = value.strip()
+        extra = len(value) - VERSIONED_CONCLUSION_LENGTH
+        require(extra <= 0, f"{label}超出 {extra} 字（上限 {VERSIONED_CONCLUSION_LENGTH} 字）")
+        return value
+
+    def draft_slots(self, value):
+        slots = entries(value, 5)
+        clean, errors = [], []
+        for index, row in enumerate(slots, 1):
+            try:
+                clean.append(None if row is None or (isinstance(row, str) and not row.strip()) else
+                             self.conclusion(row, f"第 {index} 条"))
+            except VoteError as error:
+                errors.append(str(error))
+        require(not errors, "；".join(errors))
+        written = [text.casefold() for text in clean if text]
+        require(len(written) == len(set(written)), "条目正文重复，请合并或区分")
+        return clean + [None] * (5 - len(clean))
 
     def reply_targets(self, actor):
         return {entry["item_id"] for entry in self.d["challenges"]
@@ -163,6 +263,47 @@ class VotingSession:
         if self.d["mode"] == "report_votes":
             fields(value, ("agree",))
             return {"agree": flag(value["agree"])}
+        if phase == "draft":
+            require(isinstance(value, dict) and "slots" in value, "缺少 slots 草稿槽位")
+            require("confirm" in value, "缺少 confirm 确认字段")
+            fields(value, ("slots", "confirm"))
+            return {"slots": self.draft_slots(value["slots"]), "confirm": flag(value["confirm"])}
+        if phase == "quality_review":
+            fields(value, ("flags",))
+            flags = []
+            ordered = self.quality_order()
+            for row in entries(value["flags"], len(ordered)):
+                fields(row, ("item_id", "kind", "reason"), ("other_id",))
+                item_id = unique_choices([row["item_id"]], ordered, 1)[0]
+                kind, other = row["kind"], row.get("other_id")
+                require(kind in ("duplicate", "off_topic"), "投前审核只检查语义重复和明显跑题")
+                if kind == "duplicate":
+                    require(isinstance(other, str) and other in ordered[:ordered.index(item_id)],
+                            "重复应标记后提交的条目，并引用较早条目")
+                else:
+                    require(other is None, "跑题无需引用其他条目")
+                flags.append({"item_id": item_id, "kind": kind, "reason": words(row["reason"], 100), "other_id": other})
+            unique_choices([row["item_id"] for row in flags], ordered, len(ordered))
+            return {"flags": flags}
+        if phase in ("revision", "quality_correction"):
+            fields(value, ("edits", "confirm"))
+            targets = self.revision_targets(actor) if phase == "revision" else self.quality_targets(actor)
+            edits = []
+            seen = set()
+            proposed = {item["id"]: item["text"] for item in self.d["items"].values()
+                        if item["author_id"] == actor and item["state"] in {"active", "locked"}}
+            for row in entries(value["edits"], len(targets)):
+                fields(row, ("item_id", "text"))
+                item_id = unique_choices([row["item_id"]], targets, 1)[0]
+                require(item_id not in seen, "不得重复修订同一条目")
+                seen.add(item_id)
+                text = None if phase == "quality_correction" and row["text"] is None else self.conclusion(row["text"], item_id)
+                proposed[item_id] = text
+                if text != self.d["items"][item_id]["text"]:
+                    edits.append({"item_id": item_id, "text": text})
+            written = [text.casefold() for text in proposed.values() if text]
+            require(len(written) == len(set(written)), "条目正文重复，请区分后再确认")
+            return {"edits": edits, "confirm": flag(value["confirm"])}
         if phase == "submission":
             fields(value, ("slots",))
             slots = entries(value["slots"], 5)
@@ -189,20 +330,27 @@ class VotingSession:
                 item_id = unique_choices([row["item_id"]], self.d["items"], 1)[0]
                 item = self.d["items"][item_id]
                 require(item["author_id"] != actor and item["state"] in {"active", "locked"}, "不能质疑该条目")
-                valid.append({"item_id": item_id, "point": words(row["point"], 30), "basis": words(row["basis"], 30)})
+                record = {"item_id": item_id, "point": words(row["point"], 30), "basis": words(row["basis"], 30)}
+                if self.versioned:
+                    record["item_version"] = item["version"]
+                valid.append(record)
             return {"challenges": valid}
         if phase == "reply":
             fields(value, ("replies",))
             targets = self.reply_targets(actor)
             valid = []
             for row in entries(value["replies"], len(targets)):
-                fields(row, ("item_id", "first", "second"))
+                fields(row, ("item_id", "first", "second", "disposition") if self.versioned else ("item_id", "first", "second"))
                 item_id = unique_choices([row["item_id"]], targets, 1)[0]
                 first, second = words(row["first"], 30), words(row["second"], 30)
                 for segment in (first, second):
                     sentences = re.split(r"[。！？!?…\r\n]+|(?<![0-9])\.|\.(?![0-9])", segment)
                     require(sum(bool(part.strip()) for part in sentences) <= 1, "回复每个字段最多一句")
-                valid.append({"item_id": item_id, "first": first, "second": second})
+                record = {"item_id": item_id, "first": first, "second": second}
+                if self.versioned:
+                    require(row["disposition"] in ("clarify", "decline"), "回复须选择澄清或不采纳")
+                    record.update(disposition=row["disposition"], item_version=self.d["items"][item_id]["version"])
+                valid.append(record)
             unique_choices([row["item_id"] for row in valid], targets, len(targets))
             return {"replies": valid}
         if phase == "campaign":
@@ -219,15 +367,34 @@ class VotingSession:
             return {"report": None}
         fields(report, ("source_id", "clause"))
         source_id = unique_choices([report["source_id"]], self.report_sources(actor), 1)[0]
-        clause = unique_choices([report["clause"]], CLAUSES[phase.removesuffix("_review")], 1)[0]
+        source_phase = self.report_sources(actor)[source_id].get("source_phase", phase.removesuffix("_review"))
+        clause = unique_choices([report["clause"]], CLAUSES[source_phase], 1)[0]
         return {"report": {"source_id": source_id, "clause": clause}}
 
     def record(self, actor, value, now):
         require(actor in self.actors() and actor not in self.d["inputs"] and now < self.d["deadline"],
                 "当前阶段已结束或已提交", 409)
-        self.d["inputs"][actor] = self.validate(actor, value)
+        if self.phase in EDITABLE_PHASES:
+            # Keep the author's latest attempt for correction, alongside the last valid draft.
+            try:
+                raw = json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+            except ValueError as error:
+                raise VoteError("草稿包含无效字符") from error
+            require(len(raw) <= 24000, "草稿提交内容过大")
+            self.d.setdefault("drafts", {})[actor] = value
+        accepted = self.validate(actor, value)
+        if self.phase == "draft":
+            self.d["valid_drafts"][actor] = {**accepted, "at": utc(now)}
+        if self.phase not in EDITABLE_PHASES or accepted["confirm"]:
+            self.d["inputs"][actor] = accepted
+            self.d.setdefault("received", {})[actor] = utc(now)
+        else:
+            self.d["failures"].pop(actor, None)
         self.d.setdefault("working", {}).pop(actor, None)
-        self.d.setdefault("received", {})[actor] = utc(now)
+
+    def can_retry(self, actor):
+        limit = 1 if self.phase == "quality_review" else 2
+        return self.phase in EDITABLE_PHASES or self.d["failures"].get(actor, 0) < limit
 
     def fail(self, actor, reason, now):
         self.d.setdefault("working", {}).pop(actor, None)
@@ -240,12 +407,17 @@ class VotingSession:
         while self.d["status"] == "running":
             actors = self.actors()
             outstanding = [actor for actor in actors if actor not in self.d["inputs"]
-                           and self.d["failures"].get(actor, 0) < 2]
+                           and self.can_retry(actor)]
             if outstanding and now < self.d["deadline"]:
                 break
             for actor in outstanding:
+                reason = "阶段超时，未收到有效提交"
+                if self.phase == "draft" and actor in self.d["valid_drafts"]:
+                    reason = "阶段超时，采用最后有效草稿"
+                elif self.phase in ("quality_correction", "revision"):
+                    reason = "阶段超时，保留已定稿的结论"
                 self.d["rejections"].append({"phase": self.phase, "mode": self.d["mode"], "actor_id": actor,
-                                             "reason": "阶段超时，未收到有效提交", "at": utc(now)})
+                                             "reason": reason, "at": utc(now)})
             self.close_stage(now)
             changed = True
         return changed
@@ -277,12 +449,56 @@ class VotingSession:
             return
         if phase.startswith("ballot"):
             self.count_round(phase[-1], actions)
+        elif phase == "draft":
+            self.freeze_drafts(actions, now)
+        elif phase == "quality_review":
+            self.d["quality_flags"] = next(iter(actions.values()), {}).get("flags", [])
+        elif phase in ("quality_correction", "revision"):
+            self.commit_edits(actions, now)
         else:
             self.d.update(self.stage_content(closing=True))
         if phase.endswith("_review"):
             self.next_report_or_phase(now)
         else:
             self.next_phase(now)
+
+    def freeze_drafts(self, confirmed, now):
+        valid = self.d.pop("valid_drafts")
+        for actor in self.participants:
+            draft = valid.get(actor)
+            slots = [None] * 5
+            for index, text in enumerate(draft["slots"] if draft else []):
+                if text:
+                    key = uuid5(NAMESPACE_URL, f"vote/{self.d['id']}/draft/{actor}/{index}").hex
+                    self.d["items"][key] = {"id": key, "author_id": actor, "text": text, "slot": index + 1,
+                                             "state": "active", "version": 1}
+                    slots[index] = key
+            status = ("submitted" if actor in confirmed else "auto_confirmed") if any(slots) else "missing"
+            submitted_at = draft["at"] if actor in confirmed else utc(now)
+            self.d["submissions"][actor] = {"slots": slots, "status": status, "at": submitted_at if any(slots) else None}
+        self.d.pop("drafts", None)
+
+    def commit_edits(self, actions, now):
+        for actor, submission in actions.items():
+            for edit in submission["edits"]:
+                item = self.d["items"][edit["item_id"]]
+                new = edit["text"]
+                if self.phase == "quality_correction":
+                    if new is None:
+                        self.d["submissions"][actor]["slots"][item["slot"] - 1] = None
+                        del self.d["items"][item["id"]]
+                    else:
+                        item["text"] = new
+                    continue
+                before = item["text"]
+                diff = [{"op": op, "before": before[a:b], "after": new[c:d]}
+                        for op, a, b, c, d in SequenceMatcher(None, before, new, autojunk=False).get_opcodes()
+                        if op != "equal"]
+                reply = next(row for row in self.d["replies"] if row["item_id"] == item["id"])
+                self.d["revisions"].append({"item_id": item["id"], "author_id": actor, "reply_id": reply["id"],
+                                            "from_version": item["version"], "to_version": item["version"] + 1,
+                                            "before": before, "after": new, "diff": diff, "at": utc(now)})
+                item.update(text=new, version=item["version"] + 1)
 
     def stage_content(self, *, closing=False):
         """Project accepted entries without advancing the protocol or changing a participant's prompt."""
@@ -331,6 +547,8 @@ class VotingSession:
                 replies = {row["item_id"]: row for row in actions.get(actor, {}).get("replies", [])}
                 for i, item_id in enumerate(sorted(self.reply_targets(actor))):
                     row = replies.get(item_id, {"item_id": item_id, "unanswered": True})
+                    if self.versioned and row.get("unanswered"):
+                        row = {**row, "disposition": "unclarified", "item_version": self.d["items"][item_id]["version"]}
                     rows.append(entry(actor, i, row))
             return {"replies": rows}
         if phase == "campaign":
@@ -342,16 +560,20 @@ class VotingSession:
             choice = actions.get(actor, {}).get("report")
             if choice:
                 source = self.report_sources(actor)[choice["source_id"]]
+                source_phase = source.get("source_phase", phase.removesuffix("_review"))
                 reports.append({
                     "id": entry_id(actor), "reporter_id": actor, "accused_id": source["author_id"],
-                    "phase": phase.removesuffix("_review"), "clause": choice["clause"],
-                    "clause_text": CLAUSES[phase.removesuffix("_review")][choice["clause"]],
+                    "phase": source_phase, "clause": choice["clause"],
+                    "clause_text": CLAUSES[source_phase][choice["clause"]],
                     "original": source, "status": "pending", "filed_at": received.get(actor),
                 })
         return {"reports": reports}
 
     def next_phase(self, now):
-        phase = PHASES[PHASES.index(self.phase) + 1]
+        phases = VERSIONED_PHASES if self.versioned else PHASES
+        if self.phase in EDITABLE_PHASES:
+            self.d.pop("drafts", None)
+        phase = phases[phases.index(self.phase) + 1]
         self.move(phase, now)
         if phase == "complete":
             self.d.update(status="complete", deadline=None, completed_at=utc(now), result=self.final_result())
@@ -397,6 +619,8 @@ class VotingSession:
                                      "external_votes": ballot["external_votes"][:external_limit]}
                              for actor, ballot in ballots.items()}
         stats = self.tally(effective_ballots)
+        if self.versioned:
+            self.bind_ballot_items(round_data)
         for item_id, row in stats.items():
             consensus = v >= 3 and row["self"] and row["external"] == v - 1
             common = not consensus and row["total"] == v - 1 and row["external"] >= 1
@@ -418,10 +642,15 @@ class VotingSession:
                         key=lambda item: item["locked_round"])
         consensus = [item["id"] for item in locked[:MAX_RESULT_ITEMS]]
         common, pool = [], []
+
+        def first_external(item_id):
+            return first.get(item_id, {}).get("external", 0) if self.current_first(item_id) else 0
+
         for item_id, item in self.d["items"].items():
             if item["state"] != "active":
                 continue
-            if first.get(item_id, {}).get("common_priority") or second.get(item_id, {}).get("common_priority"):
+            if ((self.current_first(item_id) and first.get(item_id, {}).get("common_priority"))
+                    or second.get(item_id, {}).get("common_priority")):
                 common.append(item_id)
             elif item_id in second:
                 pool.append(item_id)
@@ -430,12 +659,12 @@ class VotingSession:
         seed = seed or secrets.token_hex(8)
         pool.sort()
         random.Random(int(seed, 16)).shuffle(pool)
-        pool.sort(key=lambda item_id: (-second[item_id]["external"], -first.get(item_id, {}).get("external", 0)))
+        pool.sort(key=lambda item_id: (-second[item_id]["external"], -first_external(item_id)))
 
         eligible = [item_id for item_id in pool if second[item_id]["total"] >= 2]
         fallback = eligible[:MAX_RESULT_ITEMS - len(consensus) - len(common)]
         ranking = [{"item_id": item_id, "round_2_external": second[item_id]["external"],
-                    "round_1_external": first.get(item_id, {}).get("external", 0),
+                    "round_1_external": first_external(item_id),
                     "round_2_total": second[item_id]["total"],
                     "eligible": second[item_id]["total"] >= 2, "selected": item_id in fallback}
                    for item_id in pool]
@@ -455,7 +684,7 @@ class VotingSession:
 
     @staticmethod
     def public_round(round_data):
-        keys = ("declarations", "actual_voter_count", "counts", "abstentions")
+        keys = ("declarations", "actual_voter_count", "counts", "abstentions", "item_versions", "item_texts")
         return {key: round_data[key] for key in keys if key in round_data}
 
     def stage(self):
@@ -464,6 +693,9 @@ class VotingSession:
         if status == "stopped":
             return self.d["stopped_stage"]
         mode = self.d["mode"]
+        if self.phase in PRIVATE_PHASES:
+            return {"phase": self.phase, "mode": mode, "actors": [], "completed": [],
+                    "pending": [], "failures": {}, "report_id": None}
         if status == "running":
             actors = self.actors()
         elif status == "awaiting_human" and self.panel:
@@ -480,7 +712,7 @@ class VotingSession:
         else:
             completed = [actor for actor in actors if actor in inputs]
         pending = [actor for actor in actors
-                   if actor not in completed and failures.get(actor, 0) < 2]
+                   if actor not in completed and self.can_retry(actor)]
         return {"phase": self.phase, "mode": mode, "actors": actors,
                 "completed": completed, "pending": pending, "failures": failures,
                 "report_id": self.panel["id"] if self.panel and (
@@ -489,9 +721,11 @@ class VotingSession:
     def summary(self):
         stage = self.stage()
         keys = ("id", "group_id", "topic", "phase", "mode", "status", "created_at",
-                "source_message_id", "initiator_bot_id", "revision", "stopped_at")
+                "source_message_id", "initiator_bot_id", "revision", "stopped_at", "protocol")
         data = {key: self.d[key] for key in keys if key in self.d}
         count = len(self.d["items"])
+        if self.phase in PRIVATE_PHASES:
+            count = 0
         if self.phase == "submission":
             count = sum(bool(slot) for row in self.d["inputs"].values() for slot in row["slots"])
         data.update(participants=[{key: bot[key] for key in ("id", "name", "model_id")}
@@ -504,10 +738,13 @@ class VotingSession:
     def model_view(self):
         """Group chat context is limited to settled contributions and aggregate ballot results."""
         data = self.summary()
-        for key in ("submissions", "challenges", "replies", "campaigns", "reports", "completed_at", "phase_seconds"):
+        for key in ("submissions", "challenges", "replies", "campaigns", "reports", "completed_at", "phase_seconds", "revisions"):
             if key in self.d:
                 data[key] = self.d[key]
-        data.update(items=list(self.d["items"].values()), submitted_item_count=len(self.d["items"]),
+        published = [] if self.phase in PRIVATE_PHASES else list(self.d["items"].values())
+        if self.phase in PRIVATE_PHASES:
+            data["submissions"] = {}
+        data.update(items=published, submitted_item_count=len(published),
                     rounds={number: self.public_round(row) for number, row in self.d["rounds"].items()},
                     result=self.public_result(), exits=self.d.get("exits", []))
         return data
@@ -516,7 +753,7 @@ class VotingSession:
         """Operator-only snapshot. Keep both the in-flight view and individual votes out of prompts."""
         data = self.model_view()
         data["rounds"] = dict(self.d["rounds"])
-        if self.d["status"] in ("running", "stopped"):
+        if self.d["status"] in ("running", "stopped") and self.phase not in PRIVATE_PHASES | {"revision"}:
             preview = self.stage_content()
             if "items" in preview:
                 preview["items"] = list(preview["items"].values())
@@ -527,7 +764,7 @@ class VotingSession:
                 {**report, "status": "stopped"} if report["status"] in ("pending", "awaiting_human") else report
                 for report in data["reports"]
             ]
-        data["rejections"] = list(self.d["rejections"])
+        data["rejections"] = [row for row in self.d["rejections"] if row["phase"] not in PRIVATE_PHASES | {"revision"}]
         data["activity"] = self.activity(data["stage"])
         return data
 
@@ -538,7 +775,7 @@ class VotingSession:
             started = self.d.get("working", {}).get(actor)
             if actor in stage["completed"]:
                 state = "completed"
-            elif failures >= 2:
+            elif not self.can_retry(actor):
                 state = "failed"
             elif self.d["status"] == "stopped":
                 state = "stopped"
@@ -558,15 +795,47 @@ class VotingSession:
         return rows
 
     def prompt(self, actor):
+        discussion = self.d.get("discussion", [])
+        earlier = []
+        for message in discussion[:-2]:
+            text = context_excerpt(message["text"], 180)
+            earlier.append({**message, "text": text, "excerpt": True} if text != message["text"] else message)
         context = {"topic": self.d["topic"], "group_id": self.d["group_id"], "actor_id": actor, "phase": self.phase,
-                   "discussion": self.d.get("discussion", [])}
+                   "discussion": earlier + discussion[-2:]}
         profile = next((bot.get("instructions") for bot in self.d["participants"] if bot["id"] == actor), "")
         if profile:
             context["role_context"] = profile
         own, others = self.candidates(actor)
-        if self.phase != "submission":
+        if self.phase not in {"submission", "draft", "quality_correction"}:
             context["items"] = list(self.d["items"].values())
-        if self.phase == "submission":
+        if self.phase in EDITABLE_PHASES and actor in self.d.get("drafts", {}):
+            context["your_draft"] = self.d["drafts"][actor]
+        if self.phase == "draft":
+            context["your_last_valid_draft"] = self.d["valid_drafts"].get(actor, {}).get("slots")
+            instruction = ('独立起草 JSON {"slots":["结论",null],"confirm":false}。可增删改和留空，默认仅写 2–3 条，每条最多 100 字。'
+                           '初次先用 confirm:false 保存草稿。收到你自己的草稿后复核并修正；满意时以 confirm:true 最终确认。'
+                           '退回后按提示修正，仍可确认。其他参与者的草稿与进度均不可见。')
+        elif self.phase == "quality_review":
+            context["items"] = [self.d["items"][key] for key in self.quality_order()]
+            instruction = ('投前只检查实质重复和明显跑题，禁止评价方案优劣。items 的顺序是提交顺序。'
+                           '输出 {"flags":[{"item_id":"后交条目ID","kind":"duplicate","other_id":"先交条目ID","reason":"原因"}]}。'
+                           '跑题用 off_topic，可省略 other_id；无问题用空数组。')
+        elif self.phase == "quality_correction":
+            targets = self.quality_targets(actor)
+            context["your_flagged_items"] = [self.d["items"][key] for key in sorted(targets)]
+            context["feedback"] = [row for row in self.d["quality_flags"] if row["item_id"] in targets]
+            instruction = ('请区分重复内容、纠正明显跑题或撤回被标记的本人条目。输出 '
+                           '{"edits":[{"item_id":"本人条目ID","text":"修正正文或用 null 撤回"}],"confirm":true}。'
+                           'confirm:false 保存改稿，空数组表示维持原稿。文本最多 100 字。')
+        elif self.phase == "revision":
+            targets = self.revision_targets(actor)
+            context["revision_options"] = sorted(targets)
+            context["challenges"] = [row for row in self.d["challenges"] if row["item_id"] in targets]
+            context["your_clarifications"] = [row for row in self.d["replies"] if row["item_id"] in targets]
+            instruction = ('只修改清单中由你澄清的本人条目。把回复里的验收条件、阈值或适用范围写回正文，'
+                           '保留核心立场。输出 {"edits":[{"item_id":"本人条目ID","text":"修订正文"}],"confirm":true}。'
+                           '正文最多 100 字。可用 confirm:false 保存改稿；不改交空数组；未确认维持原版。')
+        elif self.phase == "submission":
             instruction = ('输出 JSON 的 slots 数组。先独立判断，默认只提交最关键的 2–3 条结论；有其他独立且影响决定的事项时才增加。'
                            f'最多五条，每条最多 {MAX_CONCLUSION_LENGTH} 字。空槽可以省略或填 JSON null，无需凑满。')
         elif self.phase.startswith("abstention"):
@@ -581,6 +850,9 @@ class VotingSession:
             if self.phase == "ballot_2":
                 context.update(first_round=self.public_round(self.d["rounds"]["1"]), challenges=self.d["challenges"],
                                replies=self.d["replies"], campaigns=self.d["campaigns"])
+                if self.versioned:
+                    context["revisions"] = self.d["revisions"]
+                    instruction += '次轮选择当前终稿，首轮票只供历史参考，不能继承。回复标记 unclarified 的条目仍可投票。'
         elif self.phase == "challenge":
             context["challenge_limit"] = MAX_CHALLENGES
             instruction = ('输出 {"challenges":[{"item_id":"条目ID","point":"质疑点","basis":"依据"}]}。'
@@ -589,6 +861,8 @@ class VotingSession:
         elif self.phase == "reply":
             context["challenges"] = [row for row in self.d["challenges"] if row["item_id"] in self.reply_targets(actor)]
             instruction = '输出 {"replies":[{"item_id":"条目ID","first":"第一句","second":"第二句"}]}。每个被质疑的本人条目最多一份合并回复，每句最多30字。允许省略；只回应质疑。'
+            if self.versioned:
+                instruction += '每份提供 disposition 为 clarify（澄清）或 decline（不采纳并解释原因）。省略则记录为未澄清。'
         elif self.phase == "campaign":
             first_round = self.d["rounds"]["1"]
             context.update(choices=self.campaign_choices(actor), first_round=self.public_round(first_round),
@@ -604,7 +878,7 @@ class VotingSession:
             instruction = '你独立审阅举报。只判断原文是否越过所列条款，不裁决观点对错。同意输出 {"agree":true}，不同意输出 {"agree":false}。'
         else:
             context["sources"] = list(self.report_sources(actor).values())
-            context["clauses"] = CLAUSES[self.phase.removesuffix("_review")]
+            context["clauses"] = CLAUSES if self.versioned else CLAUSES[self.phase.removesuffix("_review")]
             instruction = '检查已公布文本是否有明确语义越界。输出 {"report":{"source_id":"原文ID","clause":"条款编号"}} 或 {"report":null}，一次最多举报一段他人原文。只有越出阶段功能才举报。'
         previous = next((row["reason"] for row in reversed(self.d["rejections"])
                          if row["actor_id"] == actor), "")
@@ -807,8 +1081,9 @@ class Voting:
         return VotingSession(json.loads(row[0]))
 
     @staticmethod
-    def save(db, session):
-        session.d["revision"] = session.d.get("revision", 0) + 1
+    def save(db, session, *, visible=True):
+        if visible:
+            session.d["revision"] = session.d.get("revision", 0) + 1
         db.execute("UPDATE voting_sessions SET status=?, payload=? WHERE id=?",
                    (session.d["status"], json.dumps(session.d), session.d["id"]))
 
@@ -916,12 +1191,13 @@ class Voting:
                     if session.d["status"] != "running":
                         continue
                     now = time()
+                    previous_phase = session.phase
                     changed = session.advance(now)
                     actors = session.actors()
                     working = session.d.setdefault("working", {})
                     for bot in session.d["participants"]:
                         actor = bot["id"]
-                        if actor not in actors or actor in session.d["inputs"] or session.d["failures"].get(actor, 0) >= 2:
+                        if actor not in actors or actor in session.d["inputs"] or not session.can_retry(actor):
                             continue
                         key = (session_id, session.d["token"], actor)
                         if key in self.running_jobs:
@@ -934,9 +1210,10 @@ class Voting:
                             continue
                         working[actor] = utc(now)
                         jobs.append((key, bot, session.prompt(actor), session.d["deadline"]))
+                    visible = session.phase not in PRIVATE_PHASES or session.phase != previous_phase
                     if changed or jobs:
-                        self.save(db, session)
-                if changed or jobs:
+                        self.save(db, session, visible=visible)
+                if visible and (changed or jobs):
                     self.notify(session_id, index=session.d["status"] != "running")
                 for args in jobs:
                     key = args[0]
@@ -963,9 +1240,12 @@ class Voting:
                     failure = str(error)
             if failure:
                 session.fail(actor, failure, now)
+            previous_phase = session.phase
             session.advance(now)
-            self.save(db, session)
-        self.notify(session_id, index=session.d["status"] != "running")
+            visible = session.phase not in PRIVATE_PHASES or session.phase != previous_phase
+            self.save(db, session, visible=visible)
+        if visible:
+            self.notify(session_id, index=session.d["status"] != "running")
 
     def work(self, key, bot, prompt, deadline):
         try:

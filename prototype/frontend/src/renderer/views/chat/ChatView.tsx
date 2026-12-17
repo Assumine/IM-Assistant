@@ -49,6 +49,10 @@ import { useDoubleEsc } from './double-esc'
 import { canRewind } from '@shared/rewind'
 import type { VotingPermissions, VotingSession } from '@shared/voting'
 import { useVotingIndex } from '../voting/useVoting'
+import { ProposalsPanel } from '../proposals/ProposalsPanel'
+import { ProposalEntryButton } from '../proposals/ProposalEntryButton'
+import { GroupContextConfirmBar, GroupContextEntryButton, GroupContextPanel, type GroupContextSelection } from './GroupContextPanel'
+import './group-context.css'
 import { RewindDialog, type RewindTarget } from './RewindDialog'
 import './chat.css'
 import './composer.css'
@@ -76,6 +80,9 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   const [callLine, setCallLine] = useState<string | null>(null)
   const [editingGroup, setEditingGroup] = useState(false)
   const [showSettings, setShowSettings] = useState(false)
+  const [showProposal, setShowProposal] = useState(false)
+  const [showContext, setShowContext] = useState(false)
+  const [contextSelection, setContextSelection] = useState<GroupContextSelection | null>(null)
   // The docked panel covers the conversation.
   const [panelFilled, setPanelFilled] = useState(false)
   const [calling, setCalling] = useState(false)
@@ -97,7 +104,7 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
 
   useDockHeight(root, dock)
 
-  const panelOpen = showSettings
+  const panelOpen = showSettings || showProposal || showContext
   const covers = !panel.beside
   // Maximized, or with no room beside it, the panel fills the window; open, it covers the conversation.
   const filled = panelFilled || covers
@@ -105,7 +112,23 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   // Read only while the conversation shows.
   useReading(store, botId, !covered)
   const bar = useContext(WindowBarSlots)
-  const toggleDetails = useCallback(() => setShowSettings((s) => !s), [])
+  const toggleDetails = useCallback(() => {
+    setShowProposal(false)
+    setShowContext(false)
+    setShowSettings((s) => !s)
+  }, [])
+  const toggleProposal = useCallback(() => {
+    setShowSettings(false)
+    setShowContext(false)
+    setPanelFilled(false)
+    setShowProposal((s) => !s)
+  }, [])
+  const toggleContext = useCallback(() => {
+    setShowSettings(false)
+    setShowProposal(false)
+    setPanelFilled(false)
+    setShowContext((s) => !s)
+  }, [])
   const devServers = devServerSummary(bot?.devServers ?? [])
   // The title's port leads to its row, whichever page the inspector was left on.
   const openFromTitle = useCallback(() => {
@@ -125,10 +148,16 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   const openArtifact = useCallback((id: string) => {
     setArtifactId(id)
     setPanelFilled(false)
-    if (covers) setShowSettings(false)
+    if (covers) {
+      setShowSettings(false)
+      setShowProposal(false)
+      setShowContext(false)
+    }
   }, [covers])
 
   const showDetails = useCallback((tab: DetailsTab) => {
+    setShowProposal(false)
+    setShowContext(false)
     showPanelView(tab)
     setShowSettings(true)
   }, [])
@@ -146,10 +175,14 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   // The chat beside the panel at the card a task that needs the user waits on (the one its row reads).
   const [reveal, setReveal] = useState<Reveal | null>(null)
   const openCard = useCallback((taskId: string) => {
-    if (covers) setShowSettings(false)
+    if (covers) {
+      setShowSettings(false)
+      setShowProposal(false)
+    }
     setReveal({ taskId })
   }, [covers])
   const member = editingMember ? store.bots.get(editingMember) : undefined
+  const groupChat = !!bot && isGroup(bot)
 
   const details = (
     <DetailsPanel
@@ -164,13 +197,21 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
     />
   )
 
+  const confirmContext = useCallback((selection: GroupContextSelection) => {
+    setContextSelection(selection)
+    setShowContext(false)
+  }, [])
+  const closeContextSelection = useCallback(() => setContextSelection(null), [])
+
   return (
-    <div className="chat-view" ref={root}>
+    <div className={`chat-view${groupChat ? ' has-proposal-entry has-group-context-entry' : ''}`} ref={root}>
       {/* Covered by the maximized panel, it leaves the keyboard's reach too. */}
       <div className="conversation" inert={covered}>
         <VotingPendingReminder excludeGroupId={bot && isGroup(bot) ? bot.id : null} />
         <div className="top-chrome">
           <TopFade />
+          {groupChat ? <ProposalEntryButton open={showProposal} onClick={toggleProposal} /> : null}
+          {groupChat ? <GroupContextEntryButton open={showContext} onClick={toggleContext} /> : null}
           {/* The window's bar holds the bot, what runs it, and the panel's toggle with the open panel's own buttons
               before it; nothing while another page covers the conversation. */}
           {bar.end ? createPortal(<PanelBarButtons open={panelOpen && !!bot && !isGroup(bot)} filled={panelFilled} setFilled={covers ? undefined : setPanelFilled} toggle={toggleDetails} />, bar.end) : null}
@@ -189,7 +230,7 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
           </>, bar.title) : null}
         </div>
         {/* An update card takes the composer's place, so there's nothing to reply with. */}
-        <Transcript botId={botId} reveal={reveal} openTrace={openTrace} onReply={store.mismatch ? undefined : setReplyTo} onRewind={onRewind} openRoutine={presentRoutine} openAgent={presentAgent} openBotChat={setBotChat} openArtifact={openArtifact} openCall={setCallLine} />
+        <Transcript botId={botId} reveal={reveal} openTrace={openTrace} onReply={store.mismatch ? undefined : setReplyTo} onRewind={onRewind} openRoutine={presentRoutine} openAgent={presentAgent} openBotChat={setBotChat} openArtifact={openArtifact} openCall={setCallLine} onConfirmContext={confirmContext} />
         <div className="composer-dock" ref={dock}>
           <div className="composer-fade" />
           {store.mismatch ? (
@@ -201,6 +242,9 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
             <>
               <WorkCapsule botId={botId} open={openWork} />
               <QueuedMessages botId={botId} />
+              {groupChat && bot && contextSelection ? (
+                <GroupContextConfirmBar group={bot} selection={contextSelection} onClose={closeContextSelection} />
+              ) : null}
               <Composer
                 botId={botId}
                 reply={replyTo}
@@ -225,7 +269,11 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
         max={panel.max}
         onResize={(w) => setDetailsWidth(panel.fit(w))}
       >
-        {details}
+        {showContext && bot && isGroup(bot)
+          ? <GroupContextPanel group={bot} onClose={() => setShowContext(false)} />
+          : showProposal && bot && isGroup(bot)
+            ? <ProposalsPanel group={bot} onClose={() => setShowProposal(false)} />
+            : details}
       </ChatSidePanel>
       <RewindDialog target={rewinding} onClose={() => setRewinding(null)} />
       <Sheet open={botChat !== null} onClose={() => setBotChat(null)} width={620} height={560}>
@@ -320,7 +368,7 @@ export function SideChat({ botId, openArtifact }: { botId: string; openArtifact:
 type Reveal = { taskId: string }
 
 /** The chat's messages: every loaded one (`ChatLog`), without what voice calls carried and what waits for the bot. */
-const Transcript = memo(function Transcript({ botId, reveal, openTrace, onReply, onRewind, openRoutine, openAgent, openBotChat, openArtifact, openCall }: { botId: string; reveal: Reveal | null; openTrace: () => void; onReply?: (quote: ReplyQuote) => void; onRewind?: (entry: Entry) => void; openRoutine: (id: string | null) => void; openAgent: (botId: string) => void; openBotChat: (peerId: string) => void; openArtifact: (artifactId: string) => void; openCall: (lineId: string) => void }) {
+const Transcript = memo(function Transcript({ botId, reveal, openTrace, onReply, onRewind, openRoutine, openAgent, openBotChat, openArtifact, openCall, onConfirmContext }: { botId: string; reveal: Reveal | null; openTrace: () => void; onReply?: (quote: ReplyQuote) => void; onRewind?: (entry: Entry) => void; openRoutine: (id: string | null) => void; openAgent: (botId: string) => void; openBotChat: (peerId: string) => void; openArtifact: (artifactId: string) => void; openCall: (lineId: string) => void; onConfirmContext?: (selection: GroupContextSelection) => void }) {
   const store = useStore()
   const bot = store.bots.get(botId) ?? null
   const live = !!bot && isWorkingIn(bot, botId) && !store.isOffline
@@ -384,13 +432,13 @@ const Transcript = memo(function Transcript({ botId, reveal, openTrace, onReply,
       loadOlder={() => store.loadOlder(botId)}
       revealed={revealed}
       intro={bot ? isGroup(bot) ? <GroupIntroCard group={bot} /> : <IntroCard bot={bot} /> : null}
-      row={(item) => <Row item={item} chat={bot} openTrace={openTrace} onReply={onReply} onRewind={onRewind} openRoutine={openRoutine} openAgent={openAgent} openBotChat={openBotChat} openArtifact={openArtifact} openCall={openCall} votingChanged={() => setVotingRefresh((value) => value + 1)} />}
+      row={(item) => <Row item={item} chat={bot} openTrace={openTrace} onReply={onReply} onRewind={onRewind} openRoutine={openRoutine} openAgent={openAgent} openBotChat={openBotChat} openArtifact={openArtifact} openCall={openCall} onConfirmContext={onConfirmContext} votingChanged={() => setVotingRefresh((value) => value + 1)} />}
       working={bot ? <WorkingTransition bot={bot} visible={live} steps={steps} /> : null}
     />
   )
 })
 
-function Row({ item, chat, openTrace, onReply, onRewind, openRoutine, openAgent, openBotChat, openArtifact, openCall, votingChanged }: { item: ChatItem; chat: Bot | null; openTrace: () => void; onReply?: (quote: ReplyQuote) => void; onRewind?: (entry: Entry) => void; openRoutine: (id: string | null) => void; openAgent: (botId: string) => void; openBotChat: (peerId: string) => void; openArtifact: (artifactId: string) => void; openCall: (lineId: string) => void; votingChanged: () => void }) {
+function Row({ item, chat, openTrace, onReply, onRewind, openRoutine, openAgent, openBotChat, openArtifact, openCall, onConfirmContext, votingChanged }: { item: ChatItem; chat: Bot | null; openTrace: () => void; onReply?: (quote: ReplyQuote) => void; onRewind?: (entry: Entry) => void; openRoutine: (id: string | null) => void; openAgent: (botId: string) => void; openBotChat: (peerId: string) => void; openArtifact: (artifactId: string) => void; openCall: (lineId: string) => void; onConfirmContext?: (selection: GroupContextSelection) => void; votingChanged: () => void }) {
   if (item.kind === 'separator') {
     return <TimeSeparator date={item.date} />
   }
@@ -402,7 +450,7 @@ function Row({ item, chat, openTrace, onReply, onRewind, openRoutine, openAgent,
   if (e.kind === 'notice' && e.data.routineId) return <RoutineNotice entry={e} open={() => openRoutine(e.data.routineId!)} />
   if (e.kind === 'notice' && e.data.call) return <div className="chat-row notice"><CallLineRow entry={e} open={() => openCall(e.id)} /></div>
 
-  return <ChatRow entry={e} groupStart={item.groupStart} chat={chat} openTrace={openTrace} onReply={onReply} onRewind={onRewind} openAgent={openAgent} openArtifact={openArtifact} />
+  return <ChatRow entry={e} groupStart={item.groupStart} chat={chat} openTrace={openTrace} onReply={onReply} onRewind={onRewind} openAgent={openAgent} openArtifact={openArtifact} onConfirmContext={chat && isGroup(chat) ? onConfirmContext : undefined} />
 }
 
 /** The start of an empty group chat: who's in it and how the room works. */

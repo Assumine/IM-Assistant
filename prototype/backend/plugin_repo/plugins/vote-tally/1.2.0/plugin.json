@@ -1,0 +1,70 @@
+{
+  "name": "vote-tally",
+  "version": "1.2.0",
+  "input": {
+    "type": "object",
+    "properties": {
+      "ballots": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "option": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "option"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "ballots"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "calc",
+      "fn": "group_count",
+      "in": {
+        "list": "$input.ballots",
+        "by": "option"
+      },
+      "out": "counts"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "ranked": {
+        "type": "array",
+        "items": {
+          "type": "object",
+          "properties": {
+            "option": {
+              "type": "string"
+            },
+            "count": {
+              "type": "integer"
+            }
+          },
+          "required": [
+            "option",
+            "count"
+          ],
+          "additionalProperties": false
+        }
+      }
+    },
+    "required": [
+      "ranked"
+    ],
+    "additionalProperties": false
+  },
+  "result": {
+    "ranked": "$counts"
+  }
+}

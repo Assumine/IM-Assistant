@@ -48,7 +48,8 @@ import { ResetAllDataDialogs } from './settings/ResetSection'
 import { FindBar } from './FindBar'
 import { useFindBar } from './use-conversation-find'
 import { SearchPalette } from './SearchPalette'
-import { WorkflowsView, type WorkflowFocus } from './workflows/WorkflowsView'
+import type { WorkflowFocus } from './workflows/WorkflowsView'
+import { WorkflowHubView } from './workflows/WorkflowHubView'
 import { WorkflowList, type WorkflowPlace } from './workflows/WorkflowList'
 import { computerSymbol } from './ComputerBadge'
 import { canOpenWorkflows } from './workflows/pins'
@@ -713,7 +714,7 @@ function ChatSplitView() {
         <main className="detail">
           <StoreContext.Provider value={workflowStore}>
             <WindowBarSlots.Provider value={{ title: null, end: barEnd }}>
-              <WorkflowsView
+              <WorkflowHubView
                 key={workflowStore.computer.id}
                 focus={workflowsOf === workflowStore.computer.id ? workflowFocus : null}
                 onFocused={() => setWorkflowFocus(null)}

@@ -1,0 +1,105 @@
+/* A bounded PC task in its conversation thread. */
+.pc-task-card {
+  width: min(var(--column), calc(100% - 28px));
+  margin: 12px auto;
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  border-radius: var(--radius-l);
+  background: var(--sheet);
+  box-shadow: 0 1px 2px rgba(var(--text-rgb), 0.07), 0 12px 24px -20px rgba(var(--text-rgb), 0.26);
+}
+.pc-task-head {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+.pc-task-icon {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  display: grid;
+  place-items: center;
+  border-radius: 9px;
+  background: var(--bubble-agent);
+  color: var(--secondary);
+}
+.pc-task-status {
+  display: inline-flex;
+  align-items: center;
+  min-height: 19px;
+  padding: 1px 7px;
+  border-radius: var(--radius-pill);
+  background: rgba(var(--text-rgb), 0.07);
+  color: var(--secondary);
+  font-size: 10px;
+  font-weight: 650;
+  white-space: nowrap;
+}
+.pc-task-status.tone-attention { background: rgba(147, 96, 0, 0.13); color: var(--attention); }
+.pc-task-status.tone-added { background: rgba(46, 125, 50, 0.12); color: var(--added); }
+.pc-task-status.tone-danger { background: rgba(190, 55, 55, 0.12); color: var(--danger); }
+.pc-task-status.tone-text { background: rgba(var(--text-rgb), 0.09); color: var(--text); }
+.pc-task-meta {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(120px, auto);
+  gap: 8px 14px;
+  padding: 8px 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.pc-task-meta .hstack { min-width: 0; color: var(--secondary); }
+.pc-task-target { grid-column: 1 / -1; }
+.pc-task-meta-label { flex: none; font-weight: 500; }
+.pc-task-value { min-width: 0; overflow-wrap: anywhere; }
+.pc-task-result {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+}
+.pc-task-actions { width: 100%; }
+.pc-task-draft {
+  padding: 9px;
+  border-radius: var(--radius-s);
+  background: var(--field);
+}
+.pc-task-draft pre {
+  max-height: 240px;
+  margin: 0;
+  padding: 9px;
+  overflow: auto;
+  border-radius: var(--radius-xs);
+  background: var(--code-background);
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+@media (max-width: 760px) {
+  .pc-task-card {
+    width: calc(100% - 20px);
+    margin-block: 8px;
+    padding: 10px;
+  }
+  .pc-task-meta { grid-template-columns: 1fr; }
+  .pc-task-actions > .styled-button { flex: 1 1 auto; }
+}
+
+/* In a group's Details: a compact stack of current-session PC tasks. */
+.group-pc-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 4px 0 14px;
+}
+.group-pc-tasks .pc-task-card {
+  width: 100%;
+  margin: 0;
+  box-shadow: none;
+  background: var(--bubble-agent);
+}
+.group-pc-tasks .pc-task-meta {
+  grid-template-columns: 1fr;
+}

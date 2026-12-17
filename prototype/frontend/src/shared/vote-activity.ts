@@ -1,11 +1,16 @@
-import { asRecord, fieldNumber, fieldText, phaseIndex, VOTING_PHASE_LABELS, type VotingPhase, type VotingSession } from './voting.ts'
+import { asRecord, fieldNumber, fieldText, phaseIndex, roundItemText, roundItemVersion, VOTING_PHASE_LABELS, type VotingPhase, type VotingSession } from './voting.ts'
 
-export const stageTitle = (session: VotingSession) =>
-  session.status === 'stopped' ? (session.mode === 'report_votes' ? '停止于举报表决' : '停止于' + VOTING_PHASE_LABELS[session.phase])
+export const stageTitle = (session: VotingSession) => {
+  const phase = session.protocol === 2 && session.phase === 'campaign_review' ? '举报审核' : VOTING_PHASE_LABELS[session.phase]
+  return session.status === 'stopped' ? (session.mode === 'report_votes' ? '停止于举报表决' : '停止于' + phase)
     : session.status === 'awaiting_human' ? '等待人工裁定'
-    : session.mode === 'report_votes' ? '举报表决' : VOTING_PHASE_LABELS[session.phase]
+    : session.mode === 'report_votes' ? '举报表决' : phase
+}
 
 const working: Record<VotingPhase | 'report_votes', [string, string, string]> = {
+  draft: ['起草结论', 'pencil', 'write'],
+  quality_review: ['审查草稿质量', 'checkmark.shield', 'review'],
+  quality_correction: ['修正草稿', 'pencil', 'write'],
   submission: ['整理结论', 'pencil', 'write'],
   abstention_1: ['确认是否参与', 'hand.raised', 'signal'],
   abstention_2: ['确认是否参与', 'hand.raised', 'signal'],
@@ -13,6 +18,7 @@ const working: Record<VotingPhase | 'report_votes', [string, string, string]> = 
   ballot_2: ['投票', 'chart.bar', 'vote'],
   challenge: ['核对其他提案', 'magnifyingglass', 'review'],
   reply: ['撰写回应', 'arrowshape.turn.up.left', 'write'],
+  revision: ['按澄清修订条目', 'pencil', 'write'],
   campaign: ['准备补充陈述', 'speaker.wave.2', 'signal'],
   challenge_review: ['审核质疑', 'shield', 'review'],
   reply_review: ['审核回应', 'shield', 'review'],
@@ -28,12 +34,23 @@ export const VOTE_STAGES = [
   ['reply', '回应'], ['campaign', '陈述'], ['abstention_2', '次轮'],
 ] as const
 
-export const voteStage = (phase: VotingPhase) =>
-  VOTE_STAGES.findLastIndex(([start]) => phaseIndex(start) <= phaseIndex(phase))
+export const VERSIONED_VOTE_STAGES = [
+  ['draft', '草案质检'], ['abstention_1', '首轮'], ['challenge', '质疑修订'],
+  ['campaign', '陈述'], ['abstention_2', '次轮'],
+] as const
+
+export const voteStages = (session: VotingSession) => session.protocol === 2 ? VERSIONED_VOTE_STAGES : VOTE_STAGES
+
+export const voteStage = (session: VotingSession) =>
+  voteStages(session).findLastIndex(([start]) => phaseIndex(start) <= phaseIndex(session.phase))
 
 /** One line of facts beneath the four participants, even before the first ballot arrives. */
 export function stageSummary(session: VotingSession) {
   const { phase, stage } = session
+  if (phase === 'draft') return '草稿私密 · 各模型完成后统一公示'
+  if (phase === 'quality_review') return '质量审查私密进行 · 修正后统一公示'
+  if (phase === 'quality_correction') return '作者正在修正草稿 · 首轮投票前统一公示'
+  if (phase === 'revision') return session.revisions.length + ' 项条目已按澄清修订'
   const report = session.reports.find((r) => r.id === stage.report_id)
   if (report) {
     const name = (id: unknown) => session.participants.find((p) => p.id === id)?.name || '模型'
@@ -64,9 +81,12 @@ export const proposalNumber = (session: VotingSession, id: string) => {
   const i = session.items.findIndex((row) => row.id === id)
   return i < 0 ? '未知条目' : '#' + (i + 1)
 }
-export function proposalLabel(session: VotingSession, id: string) {
+export function proposalLabel(session: VotingSession, id: string, round?: string) {
   const row = session.items.find((row) => row.id === id)
-  return row ? proposalNumber(session, id) + ' ' + fieldText(row, 'text') : '未知条目'
+  if (!row) return '未知条目'
+  const text = round ? roundItemText(session, round, id) : fieldText(row, 'text')
+  const version = round && session.protocol === 2 ? ' v' + roundItemVersion(session, round, id) : ''
+  return proposalNumber(session, id) + version + ' ' + text
 }
 
 /** The preview follows the original order. Only the settled count decides which external votes were counted. */
@@ -85,9 +105,9 @@ export function ballotFor(session: VotingSession, number: string, actor: string)
   const summary = [own && '自投 ' + proposalNumber(session, own), counted.length && '支持 ' + numbers(counted),
     dropped.length && '未计入 ' + numbers(dropped)].filter(Boolean).join('　') || '无可投条目'
   const lines = [
-    ...(own ? ['自投 ' + proposalLabel(session, own)] : []),
-    ...counted.map((id) => '支持 ' + proposalLabel(session, id)),
-    ...dropped.map((id) => '未计入 ' + proposalLabel(session, id)),
+    ...(own ? ['自投 ' + proposalLabel(session, own, number)] : []),
+    ...counted.map((id) => '支持 ' + proposalLabel(session, id, number)),
+    ...dropped.map((id) => '未计入 ' + proposalLabel(session, id, number)),
   ]
   return { summary, lines, dropped }
 }

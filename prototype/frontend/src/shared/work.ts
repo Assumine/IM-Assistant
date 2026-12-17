@@ -62,6 +62,20 @@ export interface WorkSource {
 }
 
 /** One piece of work in a bot's box (`bot.work`). */
+export type PcTaskAction = 'inspect' | 'summarize' | 'draft' | 'browser_snapshot' | 'browser_click' | 'browser_fill'
+export type PcTaskStatus = 'pending_approval' | 'waiting_device' | 'working' | 'completed' | 'failed' | 'stopped' | 'denied' | 'verification_required'
+
+/** A bounded file operation dispatched to an execution PC from the current conversation. */
+export interface PcTaskInfo {
+  action: PcTaskAction
+  path: string
+  deviceId: string
+  deviceName: string
+  status: PcTaskStatus
+  target?: string | null
+  cancelRequested?: boolean
+}
+
 export interface WorkTask {
   id: string
   title: string
@@ -125,6 +139,8 @@ export interface WorkTask {
   origin: 'user' | 'bot'
   /** The notification dot of a thread the user started (`dot.ts`); null for none and for every thread a bot started. */
   dot: Dot | null
+  /** Present for a bounded task dispatched to a paired execution PC. */
+  pc?: PcTaskInfo
 }
 
 /** How full a thread's conversation is (ACP `usage_update`): tokens in its context and its window's size. */
@@ -267,7 +283,7 @@ export function withLastChoice(picked: ThreadSetup, last: ThreadSetup): ThreadSe
 }
 
 type Translate = (text: string) => string
-type Raw = Partial<Omit<WorkTask, 'wait' | 'source' | 'worktree' | 'startedBy' | 'background' | 'model' | 'pr' | 'context' | 'plan' | 'fallback'>> & { startedBy?: { label?: string } | null } & { background?: unknown; model?: unknown; pr?: unknown; context?: unknown; plan?: unknown; fallback?: unknown } & { worktree?: { branch?: string; path?: string } | null } & { wait?: Partial<WorkWait> | null; source?: { kind?: string; id?: string | null } | null }
+type Raw = Partial<Omit<WorkTask, 'wait' | 'source' | 'worktree' | 'startedBy' | 'background' | 'model' | 'pr' | 'context' | 'plan' | 'fallback' | 'pc'>> & { startedBy?: { label?: string } | null } & { background?: unknown; model?: unknown; pr?: unknown; context?: unknown; plan?: unknown; fallback?: unknown } & { worktree?: { branch?: string; path?: string } | null } & { wait?: Partial<WorkWait> | null; source?: { kind?: string; id?: string | null } | null; pc?: unknown }
 
 /** `bot.work`; a host from before the box sends none, and the feature doesn't show. A task in a status this app
  * doesn't know is left out. */
@@ -310,9 +326,29 @@ export function normalizeWork(raw: unknown): WorkTask[] {
           ...fallbackOf(t.fallback),
           origin: t.origin === 'user' ? 'user' : 'bot',
           dot: t.origin === 'user' ? parseDot(t.dot) : null,
+          ...pcOf(t.pc),
         }]
       : [],
   )
+}
+
+function pcOf(raw: unknown): { pc?: PcTaskInfo } {
+  if (!raw || typeof raw !== 'object') return {}
+  const value = raw as Partial<PcTaskInfo>
+  const actions: readonly string[] = ['inspect', 'summarize', 'draft', 'browser_snapshot', 'browser_click', 'browser_fill']
+  const statuses: readonly string[] = ['pending_approval', 'waiting_device', 'working', 'completed', 'failed', 'stopped', 'denied', 'verification_required']
+  if (!actions.includes(value.action ?? '') || !statuses.includes(value.status ?? '')
+    || typeof value.path !== 'string' || !value.path
+    || typeof value.deviceId !== 'string' || !value.deviceId) return {}
+  return { pc: {
+    action: value.action as PcTaskAction,
+    path: value.path,
+    deviceId: value.deviceId,
+    deviceName: typeof value.deviceName === 'string' && value.deviceName ? value.deviceName : value.deviceId,
+    status: value.status as PcTaskStatus,
+    ...(typeof value.target === 'string' || value.target === null ? { target: value.target } : {}),
+    ...(value.cancelRequested === true ? { cancelRequested: true } : {}),
+  } }
 }
 
 /** A work row's `model`, a setting that isn't text left out. */

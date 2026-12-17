@@ -1,0 +1,42 @@
+{
+  "name": "extract-tags",
+  "version": "1.0.0",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "regex",
+      "fn": "findall",
+      "in": {
+        "text": "$input.text",
+        "pattern": "#(\\w+)"
+      },
+      "out": "tags"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "tags": {
+        "type": "array",
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "tags"
+    ],
+    "additionalProperties": false
+  }
+}

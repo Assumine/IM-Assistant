@@ -1,5 +1,5 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
-import { actorProgress, stageSummary, stageTitle, voteStage, VOTE_STAGES } from '@shared/vote-activity'
+import { actorProgress, stageSummary, stageTitle, voteStage, voteStages } from '@shared/vote-activity'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, Spinner } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
@@ -12,7 +12,12 @@ import {
   asRecord,
   fieldNumber,
   fieldText,
+  isPrivateVotingPhase,
+  itemTextAtVersion,
   phaseIndex,
+  roundItemText,
+  roundItemVersion,
+  unclarifiedItemLabel,
   voteEnded,
   type VotingParticipant,
   type VotingRecord,
@@ -20,7 +25,8 @@ import {
 } from '@shared/voting'
 import { AuthorLabel } from '../chat/ChatRows'
 import { STATUS_LABELS, StopVoteButton, VotingView } from './VotingView'
-import { BallotLedger, LiveCounts, StageTime, VotingIssues } from './VotingActivity'
+import { BallotLedger, LiveCounts, PrivateVotingNotice, StageTime, VotingIssues } from './VotingActivity'
+import { VotingRevisions, replyDisposition } from './VotingRevisions'
 import { useVotingSession } from './useVoting'
 import './voting.css'
 
@@ -127,14 +133,16 @@ function ChallengeDiscussion({ session, itemId, participants, count }: { session
                 <ThreadMessage participant={challenger} participants={participants} side="left" label="质疑">
                   <Text size="callout" tone="text">{fieldText(challenge, 'point')}</Text>
                   {fieldText(challenge, 'basis') ? <Text size="footnote" tone="secondary">依据：{fieldText(challenge, 'basis')}</Text> : null}
+                  <Text size="footnote" tone="tertiary" lines={2}>针对 v{fieldNumber(challenge, 'item_version', 1)}：{itemTextAtVersion(session, itemId, fieldNumber(challenge, 'item_version', 1))}</Text>
                 </ThreadMessage>
               </div>
             )
           })}
-          {reply ? <ThreadMessage participant={respondent} participants={participants} side="right" label="回复">
-            {reply.unanswered === true ? <Text size="callout" tone="secondary">未回复</Text> : null}
+          {reply ? <ThreadMessage participant={respondent} participants={participants} side="right" label={'回复' + (replyDisposition(reply) ? ' · ' + replyDisposition(reply) : '')}>
+            {reply.unanswered === true ? <Text size="callout" tone={replyDisposition(reply) === '未澄清' ? 'attention' : 'secondary'}>{replyDisposition(reply) || '未回复'}</Text> : null}
             {fieldText(reply, 'first') ? <Text size="callout" tone="text">{fieldText(reply, 'first')}</Text> : null}
             {fieldText(reply, 'second') ? <Text size="callout" tone="text">{fieldText(reply, 'second')}</Text> : null}
+            {replyDisposition(reply) ? <Text size="footnote" tone={replyDisposition(reply) === '未澄清' ? 'attention' : 'tertiary'}>处置：{replyDisposition(reply)}{replyDisposition(reply) === '未澄清' && unclarifiedItemLabel(session, itemId) === '未澄清 · 次轮仍为有效候选' ? ' · 次轮仍为有效候选' : ''}</Text> : null}
           </ThreadMessage> : null}
         </div>
       ) : null}
@@ -252,6 +260,7 @@ function ReportDiscussion({ session, itemId, participants }: { session: VotingSe
     </span>
   )
 }
+
 
 function itemStateLabel(session: VotingSession, itemId: string) {
   const state = fieldText(itemOf(session, itemId) ?? {}, 'state', 'status') || 'active'
@@ -428,12 +437,15 @@ function VoteRound({ session, round, participants }: { session: VotingSession; r
             {proposals.map((item) => {
               const itemId = fieldText(item, 'id')
               const stats = asRecord(counts[itemId])
-              const stateNote = itemStateLabel(session, itemId)
+              const stateNote = [itemStateLabel(session, itemId), unclarifiedItemLabel(session, itemId)].filter(Boolean).join(' · ')
+              const unclarified = stateNote.includes('未澄清')
+              const version = roundItemVersion(session, round, itemId)
+              const text = roundItemText(session, round, itemId)
               return (
                 <div key={itemId} className={`inline-vote-history-item${stats.consensus === true ? ' consensus' : ''}`}>
                   <TimelineSpeaker participant={participant} participants={participants} showAuthor={false}>
-                    <Text size="callout" tone="text">{!submitting && <span className="inline-vote-item-number">#{itemOrdinal(session, itemId)}</span>}{itemText(session, itemId)}</Text>
-                    {stateNote ? <Text size="footnote" tone="tertiary">{stateNote}</Text> : null}
+                    <Text size="callout" tone="text">{!submitting && <span className="inline-vote-item-number">#{itemOrdinal(session, itemId)}</span>}{text}{session.protocol === 2 ? <span className="inline-vote-version">v{version}</span> : null}</Text>
+                    {stateNote ? <Text size="footnote" tone={unclarified ? 'attention' : 'tertiary'}>{stateNote}</Text> : null}
                   </TimelineSpeaker>
                   <ItemActivity session={session} itemId={itemId} participants={participants} stats={stats} ballots={ballots} showDiscussion={first} />
                 </div>
@@ -471,17 +483,19 @@ function ChallengeThreads({ session, participants }: { session: VotingSession; p
     const reply = itemReply(session, group.itemId, respondent)
     return (
       <div key={group.itemId} className="inline-vote-exchange">
-        {group.challenges.map(({ row: challenge, index }) => (
-          <TimelineSpeaker key={fieldText(challenge, 'id') || String(index)} participant={participantOf(session, fieldText(challenge, 'author_id'))} participants={participants} label="质疑">
+        {group.challenges.map(({ row: challenge, index }) => {
+          const version = fieldNumber(challenge, 'item_version', 1)
+          return <TimelineSpeaker key={fieldText(challenge, 'id') || String(index)} participant={participantOf(session, fieldText(challenge, 'author_id'))} participants={participants} label="质疑">
             <Text size="callout" tone="text">{fieldText(challenge, 'point')}</Text>
             {fieldText(challenge, 'basis') ? <Text size="footnote" tone="secondary">依据：{fieldText(challenge, 'basis')}</Text> : null}
-            <Text size="footnote" tone="tertiary" lines={2}>针对：{fieldText(item ?? {}, 'text')}</Text>
+            <Text size="footnote" tone="tertiary" lines={2}>针对 {session.protocol === 2 ? `v${version}` : ''}：{itemTextAtVersion(session, group.itemId, session.protocol === 2 ? version : undefined)}</Text>
           </TimelineSpeaker>
-        ))}
-        {reply ? <TimelineSpeaker participant={respondent} participants={participants} side="right" label="回复">
-          {reply.unanswered === true ? <Text size="callout" tone="secondary">未回复</Text> : null}
+        })}
+        {reply ? <TimelineSpeaker participant={respondent} participants={participants} side="right" label={'回复' + (replyDisposition(reply) ? ' · ' + replyDisposition(reply) : '')}>
+          {reply.unanswered === true ? <Text size="callout" tone={replyDisposition(reply) === '未澄清' ? 'attention' : 'secondary'}>{replyDisposition(reply) || '未回复'}</Text> : null}
           {fieldText(reply, 'first') ? <Text size="callout" tone="text">{fieldText(reply, 'first')}</Text> : null}
           {fieldText(reply, 'second') ? <Text size="callout" tone="text">{fieldText(reply, 'second')}</Text> : null}
+          {replyDisposition(reply) ? <Text size="footnote" tone={replyDisposition(reply) === '未澄清' ? 'attention' : 'tertiary'}>处置：{replyDisposition(reply)}{replyDisposition(reply) === '未澄清' && unclarifiedItemLabel(session, group.itemId) === '未澄清 · 次轮仍为有效候选' ? ' · 次轮仍为有效候选' : ''}</Text> : null}
         </TimelineSpeaker> : null}
       </div>
     )
@@ -491,6 +505,7 @@ function ChallengeThreads({ session, participants }: { session: VotingSession; p
 function VotingHistory({ session, participants }: { session: VotingSession; participants: Map<string, Bot> }) {
   const reached = (phase: VotingSession['phase']) => phaseIndex(session.phase) >= phaseIndex(phase)
   const live = !voteEnded(session.status)
+  if (isPrivateVotingPhase(session.phase)) return <div className="inline-vote-history"><PrivateVotingNotice phase={session.phase} compact /></div>
   const challengeCount = session.challenges.length
   const replyCount = session.replies.filter((row) => fieldText(row, 'item_id') && row.unanswered !== true).length
   const campaignCount = session.campaigns.length
@@ -506,6 +521,7 @@ function VotingHistory({ session, participants }: { session: VotingSession; part
         />
       ) : null}
       {reached('challenge') ? <ChallengeThreads session={session} participants={participants} /> : null}
+      {reached('revision') ? <VotingRevisions session={session} compact /> : null}
 
       {reached('campaign') ? (
         <HistoryHeading
@@ -595,35 +611,38 @@ function InlineVoteProgress({ session, participants, loading, error, result }: {
   const finished = session.status === 'complete'
   const waiting = session.status === 'awaiting_human'
   const stopped = session.status === 'stopped'
+  const privatePhase = isPrivateVotingPhase(session.phase)
   const voting = session.phase.startsWith('ballot')
-  const stage = voteStage(session.phase)
+  const stage = voteStage(session)
   const title = finished ? '最终结果' : stageTitle(session)
   const step = session.phase + '/' + (session.stage.report_id || '')
   const summary = stageSummary(session)
-  const count = waiting ? submitted + ' 票同意' : submitted + '/' + expected + (voting ? ' 已投票' : ' 已提交')
+  const count = privatePhase || (!waiting && expected <= 0) ? ''
+    : waiting ? submitted + ' 票同意' : submitted + '/' + expected + (voting ? ' 已投票' : ' 已提交')
   const pending = loading || (!!error && !Object.keys(session.activity).length && !finished)
-  const rows = session.participants.map((p) => ({ p, actor: actorProgress(session, p.id) }))
+  const rows = privatePhase ? [] : session.participants.map((p) => ({ p, actor: actorProgress(session, p.id) }))
   const failed = rows.filter(({ actor }) => actor.state === 'failed').length
   const outcome = session.result
   const total = outcome ? RESULT_GROUPS.reduce((n, group) => n + resultIds(outcome, group.key).length, 0) : 0
+  const stages = voteStages(session)
 
   return <>
     <section className="vote-activity inline-vote-progress" aria-label={finished ? '投票结果' : '模型动态'} data-paused={!!error || waiting || loading || stopped}>
       <div className="vote-activity-top">
         <div className="vote-activity-title" role="status" aria-atomic="true">
           <Text size="caption" weight="semibold">{title}</Text>
-          {!finished && <Text size="caption" tone="secondary" tabular truncate>{count}</Text>}
+          {!finished && count ? <Text size="caption" tone="secondary" tabular truncate>{count}</Text> : null}
         </div>
         {error ? <Text size="caption" tone="attention">上次进度</Text> :
           finished ? !loading && <Text size="caption" tone="secondary" truncate tabular>{summary}</Text> :
           <StageTime deadline={session.deadline} />}
       </div>
       <div className="inline-vote-stage-track" aria-label="投票阶段" role="list">
-        {VOTE_STAGES.map(([key, label], i) => <span role="listitem" key={key} title={label} aria-label={label}
+        {stages.map(([key, label], i) => <span role="listitem" key={key} title={label} aria-label={label}
           aria-current={!finished && i === stage ? 'step' : undefined} data-done={finished || i < stage} />)}
       </div>
       <div className="inline-vote-content" data-size={finished && session.result ? Math.max(1, Math.min(4, total)) : 4}>
-        {finished ? result : <>
+        {finished ? result : privatePhase ? <PrivateVotingNotice phase={session.phase} compact /> : <>
           <div className="vote-actors">
             {rows.map(({ p, actor }) => {
               const key = step + '/' + p.id

@@ -38,10 +38,12 @@ export function reactionPick(store: BotStore, entry: Entry): ReactionPick {
 }
 
 /** One chat-visible entry, with what can be done to it. */
-export const ChatRow = memo(function ChatRow({ entry, groupStart, chat, openTrace, onReply, onRewind, openAgent, openArtifact }: {
+export const ChatRow = memo(function ChatRow({ entry, groupStart, chat, openTrace, onReply, onRewind, openAgent, openArtifact, onConfirmContext }: {
   entry: Entry
   groupStart: boolean
   chat: Bot | null
+  /** Confirms a selected excerpt from this message as group context. */
+  onConfirmContext?: (selection: { sourceMessageId: string; text: string }) => void
   /** Opens what the bot did for a message; absent where a card is shown outside the chat. */
   openTrace?: () => void
   /** Quotes this message in the composer, or the part of it that is selected; absent where the computer can't take replies. */
@@ -56,11 +58,17 @@ export const ChatRow = memo(function ChatRow({ entry, groupStart, chat, openTrac
   const store = useStore()
   const selected = useSelectedPart()
   const reply = onReply && isReplyable(entry) ? () => onReply(quoteOf(entry, canReplyToPart(store.hostVersion?.version) ? selected.part() : '')) : undefined
+  const confirmContext = onConfirmContext && (entry.kind === 'user' || entry.kind === 'agent') && entry.data.text?.trim()
+    ? () => {
+        const chosen = canReplyToPart(store.hostVersion?.version) ? selected.part() : ''
+        onConfirmContext({ sourceMessageId: entry.id, text: chosen.trim() || (entry.data.text ?? '').trim() })
+      }
+    : undefined
   switch (entry.kind) {
     case 'user':
       return (
         <VStack align="flex-end" gap={4} className={groupStart ? 'chat-row group-start' : 'chat-row'} onPointerDownCapture={selected.keep} onFocus={selected.keepFocused}>
-          <UserBubble entry={entry} reply={reply} rewind={onRewind && rewindable(entry) ? () => onRewind(entry) : undefined} />
+          <UserBubble entry={entry} reply={reply} rewind={onRewind && rewindable(entry) ? () => onRewind(entry) : undefined} confirmContext={confirmContext} />
           <ReactionsRow entry={entry} />
         </VStack>
       )
@@ -68,7 +76,7 @@ export const ChatRow = memo(function ChatRow({ entry, groupStart, chat, openTrac
       return (
         <VStack align="flex-start" gap={4} className={groupStart ? 'chat-row group-start' : 'chat-row'} onPointerDownCapture={selected.keep} onFocus={selected.keepFocused}>
           {chat && isGroup(chat) && groupStart ? <AuthorLabel botId={entry.data.author} /> : null}
-          <AgentBubble entry={entry} openTrace={openTrace} reply={reply} openArtifact={openArtifact} />
+          <AgentBubble entry={entry} openTrace={openTrace} reply={reply} openArtifact={openArtifact} confirmContext={confirmContext} />
           <VStack gap={4} className={chat && isGroup(chat) ? 'chat-row-indent' : undefined}>
             <ReactionsRow entry={entry} />
           </VStack>
@@ -202,7 +210,7 @@ export function TimeSeparator({ date }: { date: number }) {
 
 const fullDate = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' })
 
-export function UserBubble({ entry, reply, rewind }: { entry: Entry; reply?: () => void; rewind?: () => void }) {
+export function UserBubble({ entry, reply, rewind, confirmContext }: { entry: Entry; reply?: () => void; rewind?: () => void; confirmContext?: () => void }) {
   const store = useStore()
   const [hovering, setHovering] = useState(false)
   const status = entry.data.status
@@ -228,7 +236,7 @@ export function UserBubble({ entry, reply, rewind }: { entry: Entry; reply?: () 
         ) : null}
         {status && status !== 'sent' ? <UserStatus entry={entry} hovering={hovering} /> : null}
         {/* Beside the bubble, inside its hover region: showing them never changes the height. */}
-        <MessageActions className="leading" visible={hovering} reactions={reactionPick(store, entry)} reply={reply} rewind={rewind} copy={messageCopyItems(store, entry)} />
+        <MessageActions className="leading" visible={hovering} reactions={reactionPick(store, entry)} reply={reply} rewind={rewind} confirmContext={confirmContext} copy={messageCopyItems(store, entry)} />
       </div>
     </div>
   )
@@ -264,7 +272,7 @@ function UserStatus({ entry, hovering }: { entry: Entry; hovering: boolean }) {
 
 /** `plain` is a message read outside its chat (a reply in a thread): only Copy and a file's own actions, no
  * reactions, Reply or what it did. */
-export function AgentBubble({ entry, openTrace, reply, openArtifact, plain = false }: { entry: Entry; openTrace?: () => void; reply?: () => void; openArtifact?: (artifactId: string) => void; plain?: boolean }) {
+export function AgentBubble({ entry, openTrace, reply, openArtifact, confirmContext, plain = false }: { entry: Entry; openTrace?: () => void; reply?: () => void; openArtifact?: (artifactId: string) => void; confirmContext?: () => void; plain?: boolean }) {
   const store = useStore()
   const [hovering, setHovering] = useState(false)
   const voiceNote = voiceNoteOf(entry.data)
@@ -300,7 +308,7 @@ export function AgentBubble({ entry, openTrace, reply, openArtifact, plain = fal
             <MarkdownText text={entry.data.text ?? ''} findable />
           )}
         </Bubble>
-        {reactions ? <MessageActions className="trailing" visible={hovering} reactions={reactions} reply={reply} trace={openTrace} copy={messageCopyItems(store, entry)} /> : null}
+        {reactions ? <MessageActions className="trailing" visible={hovering} reactions={reactions} reply={reply} trace={openTrace} confirmContext={confirmContext} copy={messageCopyItems(store, entry)} /> : null}
       </div>
       {entry.data.researchRunId && <ResearchRunButton key={entry.data.researchRunId} runId={entry.data.researchRunId} />}
       <ThreadLine entry={entry} />
@@ -413,13 +421,14 @@ export function ReactionsRow({ entry }: { entry: Entry }) {
 }
 
 /** Compact actions beside the bubble: a reaction strip, reply, rewind (the user's own), and more (copy, what it did). */
-function MessageActions({ visible, className, reactions, reply, rewind, trace, copy }: {
+function MessageActions({ visible, className, reactions, reply, rewind, trace, confirmContext, copy }: {
   visible: boolean
   className: string
   reactions: ReactionPick
   reply?: () => void
   rewind?: () => void
   trace?: () => void
+  confirmContext?: () => void
   /** What its Copy is (`copyItems`). */
   copy: MenuItem[]
 }) {
@@ -434,6 +443,7 @@ function MessageActions({ visible, className, reactions, reply, rewind, trace, c
         <Icon name="face.smiling" size={14} />
       </button>
       {reply ? <IconButton title="Reply" icon="arrowshape.turn.up.left" size={26} onClick={reply} /> : null}
+      {confirmContext ? <IconButton title="确认上下文" icon="checkmark.seal" size={26} onClick={confirmContext} /> : null}
       {rewind ? <IconButton {...REWIND_ACTION} size={26} onClick={rewind} /> : null}
       <button ref={more} className="message-action" title={tr('More message actions')} aria-label={tr('More message actions')} onClick={() => setMenu('more')}>
         <Icon name="ellipsis" size={14} />
@@ -443,7 +453,7 @@ function MessageActions({ visible, className, reactions, reply, rewind, trace, c
         open={menu === 'more'}
         onClose={() => setMenu(null)}
         anchor={more}
-        items={() => [...copy, ...(trace ? [{ title: 'Show what it did', icon: 'list.bullet', action: trace }] : [])]}
+        items={() => [...copy, ...(confirmContext ? [{ title: '确认上下文', icon: 'checkmark.seal', action: confirmContext }] : []), ...(trace ? [{ title: 'Show what it did', icon: 'list.bullet', action: trace }] : [])]}
       />
     </div>
   )

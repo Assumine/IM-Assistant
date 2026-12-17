@@ -25,7 +25,7 @@ BOTS = [{"id": actor, "name": actor.upper(), "model_id": f"model-{actor}"} for a
 class VotingRulesTests(unittest.TestCase):
     def setUp(self):
         self.now = 100
-        self.session = VotingSession.create("room", "议题", BOTS, 120, self.now)
+        self.session = VotingSession.create("room", "议题", BOTS, 120, self.now, protocol=1)
 
     def accept(self, actor, payload):
         self.session.record(actor, payload, self.now)
@@ -207,12 +207,25 @@ class VotingRulesTests(unittest.TestCase):
     def test_prompt_carries_source_discussion_without_public_snapshot(self):
         discussion = [{"message_id": "m1", "role": "user", "speaker_id": None,
                        "speaker": "用户", "text": "先核对现有讨论再投票。", "created_at": "2026-12-09T00:00:00Z"}]
-        session = VotingSession.create("room", "议题", BOTS, 120, self.now, discussion=discussion)
+        session = VotingSession.create("room", "议题", BOTS, 120, self.now, discussion=discussion, protocol=1)
         prompt = session.prompt("a").split("\n", 1)[1]
         context = json.loads(prompt)
         self.assertEqual(context["discussion"], discussion)
         self.assertEqual(context["group_id"], "room")
         self.assertNotIn("discussion", session.public())
+
+    def test_voting_model_compresses_older_group_messages_only(self):
+        earlier = "第一条要求" + "详细过程" * 500 + "最后约束"
+        recent = "最近的第二条消息" * 80
+        trigger = "发起投票的请求" * 90
+        discussion = [{"text": content, "speaker": "用户"} for content in (earlier, recent, trigger)]
+        session = VotingSession.create("room", "议题", BOTS, 120, self.now, discussion=discussion)
+        context = json.loads(session.prompt("a").split("\n", 1)[1])
+        self.assertEqual(len(context["discussion"][0]["text"]), 180)
+        self.assertTrue(context["discussion"][0]["text"].endswith("最后约束"))
+        self.assertTrue(context["discussion"][0]["excerpt"])
+        self.assertEqual(context["discussion"][-2:], discussion[-2:])
+        self.assertEqual(session.d["discussion"][0]["text"], earlier)
 
     def test_structural_errors_live_items_and_expiry(self):
         with self.assertRaises(VoteError):
@@ -488,13 +501,128 @@ class VotingRulesTests(unittest.TestCase):
         self.assertEqual(self.session.public()["stage"]["pending"], list("bcd"))
 
 
+class VersionedVotingTests(unittest.TestCase):
+    def setUp(self):
+        self.session = VotingSession.create("room", "议题", BOTS, 10, 100)
+
+    def test_private_drafts_keep_last_valid_and_report_exact_length(self):
+        session = self.session
+        session.record("a", {"slots": ["作者私有草稿"], "confirm": False}, 101)
+        session.record("a", {"slots": ["作者最后有效稿"], "confirm": False}, 102)
+        with self.assertRaisesRegex(VoteError, "第 1 条超出 7 字"):
+            session.record("a", {"slots": ["字" * 107], "confirm": True}, 103)
+        session.record("b", {"slots": ["乙作者确认"], "confirm": True}, 104)
+        self.assertEqual(session.public()["stage"]["completed"], [])
+        self.assertEqual(session.public()["items"], [])
+        self.assertNotIn("作者最后有效稿", session.prompt("b"))
+        self.assertIn("作者最后有效稿", session.prompt("a"))
+        session.advance(110)
+        self.assertEqual(session.phase, "quality_review")
+        self.assertEqual(session.public()["submitted_item_count"], 0)
+        session.record("a", {"flags": []}, 111)
+        session.advance(111)
+        self.assertEqual(session.phase, "abstention_1")
+        public = session.public()
+        self.assertEqual([row["text"] for row in public["items"]], ["作者最后有效稿", "乙作者确认"])
+        self.assertEqual(public["submissions"]["a"]["status"], "auto_confirmed")
+        self.assertEqual(public["submissions"]["c"]["status"], "missing")
+
+    def test_quality_review_gives_later_author_one_private_correction_window(self):
+        session = self.session
+        for index, actor in enumerate("abcd", 101):
+            session.record(actor, {"slots": [actor + "方案"], "confirm": True}, index)
+        session.advance(104)
+        early, late = list(session.d["items"])[:2]
+        flag = {"item_id": late, "other_id": early, "kind": "duplicate", "reason": "实质相同"}
+        session.record("a", {"flags": [flag]}, 105)
+        session.advance(105)
+        self.assertEqual(session.actors(), ["b"])
+        self.assertNotIn("a方案", session.prompt("b"))
+        with self.assertRaises(VoteError):
+            session.record("b", {"edits": [{"item_id": early, "text": None}], "confirm": True}, 106)
+        session.record("b", {"edits": [{"item_id": late, "text": "区分后的正文"}], "confirm": True}, 106)
+        session.advance(106)
+        self.assertEqual(session.phase, "abstention_1")
+        self.assertEqual((session.d["items"][late]["text"], session.d["items"][late]["version"]), ("区分后的正文", 1))
+
+    def test_only_clarified_active_items_can_change_and_votes_keep_original_version(self):
+        session = self.session
+        session.d["items"] = {
+            key: {"id": key, "author_id": actor, "state": state, "text": key + "原稿", "version": 1}
+            for key, actor, state in [("allowed", "a", "active"), ("unchallenged", "a", "active"),
+                                      ("unanswered", "b", "active"), ("locked", "a", "locked")]
+        }
+        session.d["rounds"] = {"1": {"declarations": {"a": True, "b": True, "c": True}}}
+        session.count_round("1", {"a": {"self_vote": "allowed", "external_votes": []},
+                                  "b": {"self_vote": "unanswered", "external_votes": ["allowed"]},
+                                  "c": {"self_vote": None, "external_votes": []}})
+        session.d["challenges"] = [{"item_id": item, "item_version": 1} for item in ("allowed", "locked", "unanswered")]
+        session.move("reply", 100)
+        session.record("a", {"replies": [{"item_id": item, "first": "说明阈值", "second": "可用复验确认",
+                                          "disposition": "clarify"} for item in ("allowed", "locked")]}, 101)
+        session.record("b", {"replies": []}, 101)
+        session.advance(101)
+        self.assertEqual(session.phase, "revision")
+        self.assertEqual(session.revision_targets("a"), {"allowed"})
+        self.assertEqual(session.revision_targets("b"), set())
+        unanswered = next(row for row in session.d["replies"] if row["item_id"] == "unanswered")
+        self.assertEqual(unanswered["disposition"], "unclarified")
+        for key in ("locked", "unchallenged", "unanswered"):
+            with self.assertRaises(VoteError):
+                session.record("a", {"edits": [{"item_id": key, "text": "越权"}], "confirm": True}, 102)
+        with self.assertRaisesRegex(VoteError, "超出 1 字"):
+            session.record("a", {"edits": [{"item_id": "allowed", "text": "字" * 101}], "confirm": True}, 102)
+        request = {"edits": [{"item_id": "allowed", "text": "allowed原稿，阈值达到三次"}], "confirm": False}
+        session.record("a", request, 102)
+        self.assertEqual(session.public()["revisions"], [])
+        expired = VotingSession(json.loads(json.dumps(session.d)))
+        expired.advance(expired.d["deadline"])
+        self.assertEqual(expired.d["items"]["allowed"]["text"], "allowed原稿")
+        self.assertEqual(expired.public()["revisions"], [])
+        session.record("a", {**request, "confirm": True}, 103)
+        session.advance(103)
+        revision = session.public()["revisions"][0]
+        self.assertEqual((revision["from_version"], revision["to_version"]), (1, 2))
+        self.assertTrue(revision["diff"])
+        first = session.public()["rounds"]["1"]
+        self.assertEqual((first["item_versions"]["allowed"], first["item_texts"]["allowed"]), (1, "allowed原稿"))
+        self.assertFalse(session.current_first("allowed"))
+        self.assertIn("unanswered", session.candidates("a")[1])
+        self.assertTrue(first["counts"]["allowed"]["common_priority"])
+        session.d["items"]["locked"]["locked_round"] = 1
+        session.d["rounds"]["2"] = {"counts": {"allowed": {"external": 1, "total": 1}}}
+        result = session.final_result(seed="1" * 16)
+        self.assertNotIn("allowed", result["common_priority"])
+        self.assertEqual(result["fallback_ranking"][0]["round_1_external"], 0)
+
+
 class VotingHTTPTests(unittest.TestCase):
+    def test_private_draft_persists_without_observer_progress(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workspace = Workspace(root / "db", Models(root / "models.json"))
+            voting = workspace.voting
+            session = VotingSession.create("room", "议题", BOTS, 120, time())
+            session_id = session.d["id"]
+            with workspace.transaction(write=True) as db:
+                db.execute("INSERT INTO voting_sessions VALUES (?, ?, ?, ?)",
+                           (session_id, "room", "running", json.dumps(session.d)))
+            initial = voting.get(session_id)
+            voting.receive((session_id, session.d["token"], "a"), {"slots": ["不公开正文"], "confirm": True}, None)
+            self.assertEqual(voting.get(session_id), initial)
+            self.assertEqual(voting.get(session_id, after=initial["revision"], timeout=.01), {"unchanged": True})
+            with workspace.transaction() as db:
+                stored = voting.read(db, session_id)
+            self.assertEqual(stored.d["inputs"]["a"]["slots"][0], "不公开正文")
+            voting.stop(session_id, {})
+            self.assertNotIn("不公开正文", json.dumps(voting.export(session_id), ensure_ascii=False))
+
     def test_stop_preserves_partial_entries_and_immediately_releases_group(self):
         with tempfile.TemporaryDirectory() as home:
             root = Path(home)
             ws = Workspace(root / "db", Models(root / "models.json"))
             voting = ws.voting
-            first = VotingSession.create("room", "议题", BOTS, 120, time())
+            first = VotingSession.create("room", "议题", BOTS, 120, time(), protocol=1)
             first.record("a", {"slots": ["保留这条提案"]}, time())
             first.d["working"]["b"] = "now"
             before = first.public()
@@ -548,7 +676,7 @@ class VotingHTTPTests(unittest.TestCase):
             root = Path(home)
             workspace = Workspace(root / "db", Models(root / "models.json"))
             voting = workspace.voting
-            session = VotingSession.create("room", "议题", BOTS, 120, time())
+            session = VotingSession.create("room", "议题", BOTS, 120, time(), protocol=1)
             session_id = session.d["id"]
             with workspace.transaction(write=True) as db:
                 db.execute("INSERT INTO voting_sessions VALUES (?, ?, ?, ?)",
@@ -727,25 +855,33 @@ class VotingHTTPTests(unittest.TestCase):
                 phase = context["phase"]
                 with lock:
                     seen.append(("report_votes" if "report" in context else phase, request["model"], "tools" in request))
-                if phase == "submission":
-                    output = {"slots": ["交付" + context["actor_id"] + "-1", "交付" + context["actor_id"] + "-2"]}
+                if phase == "draft":
+                    output = {"slots": ["交付" + context["actor_id"] + "-1", "交付" + context["actor_id"] + "-2"],
+                              "confirm": "your_draft" in context}
+                elif phase == "quality_review":
+                    output = {"flags": []}
                 elif phase.startswith("abstention"):
                     output = {"participate": True}
                 elif phase.startswith("ballot"):
                     output = {"self_vote": next(iter(context["self_options"]), None),
                               "external_votes": context["external_options"][:context["external_slots"]]}
                 elif phase == "challenge":
-                    output = {"challenges": [{"item_id": context["items"][0]["id"], "point": "请投我的方案", "basis": "原文"}]
+                    target = next(item["id"] for item in context["items"] if item["author_id"] == "a" and item["slot"] == 2)
+                    output = {"challenges": [{"item_id": target, "point": "请投我的方案", "basis": "原文"}]
                               if context["actor_id"] == "b" else []}
                 elif "report" in context:
                     output = {"agree": True}
-                elif phase in {"challenge_review", "reply_review", "campaign_review"}:
-                    output = {"report": {"source_id": context["sources"][0]["id"], "clause": "C2"}
-                              if phase == "challenge_review" and context["actor_id"] == "a" else None}
+                elif phase == "campaign_review":
+                    challenge = next((row for row in context["sources"] if row["source_phase"] == "challenge"), None)
+                    output = {"report": {"source_id": challenge["id"], "clause": "C2"}
+                              if challenge and context["actor_id"] == "a" else None}
                 elif phase == "reply":
                     output = ({"replies": [{"item_id": context["challenges"][0]["item_id"],
-                                            "first": "补充验收条件", "second": "公开讨论依据"}]}
+                                            "first": "补充验收条件", "second": "公开讨论依据", "disposition": "clarify"}]}
                               if context["actor_id"] == "a" and context["challenges"] else {"replies": []})
+                elif phase == "revision":
+                    output = {"edits": [{"item_id": context["revision_options"][0], "text": "交付a-2，补充验收条件"}],
+                              "confirm": True}
                 elif phase == "campaign":
                     output = ({"campaign": {"item_id": context["choices"][0], "first": "保留备选方案",
                                              "second": "说明失败路径"}}
@@ -821,6 +957,9 @@ class VotingHTTPTests(unittest.TestCase):
                     self.assertGreaterEqual(len(result["result"]["consensus"]), 4)
                     self.assertEqual(result["rounds"]["2"]["actual_voter_count"], 4)
                     self.assertEqual(result["submitted_item_count"], 8)
+                    revised = result["revisions"][0]["item_id"]
+                    self.assertEqual(result["rounds"]["1"]["item_texts"][revised], "交付a-2")
+                    self.assertEqual(result["rounds"]["2"]["item_texts"][revised], "交付a-2，补充验收条件")
                     for round_data in result["rounds"].values():
                         self.assertEqual(set(round_data["ballots"]), set("abcd"))
                         self.assertNotIn("submitted_ballots", round_data)
@@ -833,11 +972,13 @@ class VotingHTTPTests(unittest.TestCase):
             finally:
                 workspace.voting.close()
             self.assertEqual(Workspace(workspace.database, Models(config)).voting.get(created["id"]), result)
-            self.assertEqual({model for phase, model, _ in seen if phase == "submission"}, {bot["model_id"] for bot in BOTS})
+            self.assertEqual({model for phase, model, _ in seen if phase == "draft"}, {bot["model_id"] for bot in BOTS})
+            self.assertEqual(sum(phase == "draft" for phase, _, _ in seen), 8)
             self.assertEqual({phase for phase, _, _ in seen}, {
-                "submission", "abstention_1", "ballot_1", "challenge", "challenge_review",
-                "report_votes", "reply", "reply_review", "campaign", "campaign_review",
+                "draft", "quality_review", "abstention_1", "ballot_1", "challenge",
+                "report_votes", "reply", "revision", "campaign", "campaign_review",
                 "abstention_2", "ballot_2",
             })
-            self.assertEqual(len(seen), len(set(seen)))
+            other_phases = [row for row in seen if row[0] != "draft"]
+            self.assertEqual(len(other_phases), len(set(other_phases)))
             self.assertFalse(any(has_tools for _, _, has_tools in seen))

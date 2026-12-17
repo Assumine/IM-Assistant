@@ -21,7 +21,7 @@ export function WorkCapsule({ botId, open }: { botId: string; open: () => void }
   const tr = useTr()
   const store = useStore()
   const bot = store.bots.get(botId)
-  const label = bot && !isGroup(bot) ? capsuleLabel(bot.work, tr) : null
+  const label = bot ? capsuleLabel(isGroup(bot) ? bot.work.filter((task) => task.pc) : bot.work, tr) : null
   const [stopping, setStopping] = useState<string | null>(null)
   return (
     <>
@@ -35,7 +35,7 @@ export function WorkCapsule({ botId, open }: { botId: string; open: () => void }
                 <Text size="callout" tone={label.mark === 'needsYou' ? 'attention' : 'text'} truncate>{label.text}</Text>
                 {label.since !== null ? <Timer since={label.since} /> : null}
               </button>
-              {label.stops ? <IconButton title="Stop" icon="stop.fill" size={24} onClick={() => setStopping(label.stops!.id)} /> : null}
+              {label.stops && !label.stops.pc?.cancelRequested ? <IconButton title="Stop" icon="stop.fill" size={24} onClick={() => setStopping(label.stops!.id)} /> : null}
             </HStack>
           </div>
         ) : null}

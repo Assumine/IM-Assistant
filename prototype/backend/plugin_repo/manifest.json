@@ -1,0 +1,132 @@
+{
+  "schema": 1,
+  "plugins": [
+    {
+      "name": "vote-tally",
+      "description": "按 option 汇总选票，1.3.0 按票数降序排列",
+      "versions": [
+        {
+          "version": "1.2.0",
+          "size": 1275,
+          "commit": "cdaeb62e5b744efbbd3445f15ecc1aeea06623a3",
+          "sha256": "dcca0c600b2c79ff05435ed7a50b67c82d39a7bbde8fbc9f5a3af831cdab391c",
+          "deprecated": true
+        },
+        {
+          "version": "1.3.0",
+          "size": 1361,
+          "commit": "7f091da339353ba74895ce7d676e98aadf5d1bba",
+          "sha256": "bc7e4144ad821a8dc96f977abd9858e06f8032e66c9ceb4222f90d64bf51693f",
+          "deprecated": false
+        }
+      ],
+      "latest": "1.3.0",
+      "kind": "declarative",
+      "permissions": [],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    },
+    {
+      "name": "web-fetch",
+      "description": "读取 example.com 的公开 HTTPS 页面",
+      "versions": [
+        {
+          "version": "0.4.1",
+          "size": 653,
+          "commit": "0946fb894a810ce141552820abb120bc648db068",
+          "sha256": "a84f09e72444d39309d673af85f9a34c71b3ff0a11545dc8dd3e0d0f658fb63c",
+          "deprecated": false
+        }
+      ],
+      "latest": "0.4.1",
+      "kind": "declarative",
+      "permissions": [
+        "http:example.com"
+      ],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    },
+    {
+      "name": "store-note",
+      "description": "在本 Bot 的 notes 空间写入一份笔记",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "size": 614,
+          "commit": "e6b24b5e0a3314d205372f5a6f4a7a17607821c0",
+          "sha256": "1bb15963d0826cf01a027db379e57a8e82dd6a4d8f9a8285d5feee331390d4ca",
+          "deprecated": false
+        }
+      ],
+      "latest": "1.0.0",
+      "kind": "declarative",
+      "permissions": [
+        "file:write:notes"
+      ],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    },
+    {
+      "name": "read-note",
+      "description": "读取本 Bot 的 notes/current.txt",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "size": 502,
+          "commit": "762d05b7863f47d43b875f5948fac9f700ff0595",
+          "sha256": "2434979414a4635a9e50324824fa1023618b119e269422e0d9795d2b62ada042",
+          "deprecated": false
+        }
+      ],
+      "latest": "1.0.0",
+      "kind": "declarative",
+      "permissions": [
+        "file:read:notes"
+      ],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    },
+    {
+      "name": "extract-tags",
+      "description": "提取文本中的 #话题",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "size": 661,
+          "commit": "1ea7fb1a1761fc3ae2528a40ce968dbabcc51b91",
+          "sha256": "d93bf7a69dffb90342f8d09abb35d24cdbc5f7e48409fe5bd7bd8007bccc3cbe",
+          "deprecated": false
+        }
+      ],
+      "latest": "1.0.0",
+      "kind": "declarative",
+      "permissions": [],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    },
+    {
+      "name": "format-note",
+      "description": "生成纯文本研究笔记",
+      "versions": [
+        {
+          "version": "1.0.0",
+          "size": 622,
+          "commit": "bfd24143bfdde0004a83667014572993be112c7d",
+          "sha256": "25842188b221a0d2ded49a44cdfffc9ccc3f0c8f4f4d22e209f146866d590199",
+          "deprecated": false
+        }
+      ],
+      "latest": "1.0.0",
+      "kind": "declarative",
+      "permissions": [],
+      "timeout_ms": 5000,
+      "min_host": "1.0.0",
+      "deprecated": false
+    }
+  ]
+}

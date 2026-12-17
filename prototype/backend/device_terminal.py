@@ -84,6 +84,9 @@ class DeviceTerminals:
             device = bot.get("device_id")
             if not device or device == "sandbox":
                 raise required()
+            dispatch_device = self.ws.pc.devices().get(device)
+            if dispatch_device and dispatch_device["capability"] != "write":
+                raise ApiError("执行机为只读，终端不可用。", 403, code="device_unavailable")
             row = next((d for d in data["devices"] if d["id"] == device), None)
             if row and (not row.get("online") or row.get("capability") not in ("write", "execute")):
                 raise ApiError("执行机离线或没有终端执行权限。", 403, code="device_unavailable")

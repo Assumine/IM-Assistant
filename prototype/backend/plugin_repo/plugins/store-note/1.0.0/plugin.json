@@ -1,0 +1,39 @@
+{
+  "name": "store-note",
+  "version": "1.0.0",
+  "input": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "text"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "file",
+      "fn": "write",
+      "in": {
+        "path": "notes/current.txt",
+        "content": "$input.text"
+      },
+      "out": "saved"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "saved": {
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "saved"
+    ],
+    "additionalProperties": false
+  }
+}

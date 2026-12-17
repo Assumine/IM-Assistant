@@ -36,6 +36,19 @@ test('a bot from a host before the box has no work and no ceiling, and one with 
   ], 'a status this app does not know, or none, leaves the task out; a reason it does not know reads as none')
 })
 
+test('a PC task keeps its action, file or domain, target, device and raw execution status', () => {
+  const [waiting, browserClick, browserFill, invalid] = normalizeWork([
+    { id: 'pc', status: 'working', pc: { action: 'draft', path: 'notes/report.md', deviceId: 'desk', deviceName: 'Design PC', status: 'waiting_device' } },
+    { id: 'click', status: 'needsYou', pc: { action: 'browser_click', path: 'app.example.com', target: '提交订单', deviceId: 'desk', deviceName: 'Design PC', status: 'pending_approval' } },
+    { id: 'fill', status: 'needsYou', pc: { action: 'browser_fill', path: 'app.example.com', target: null, deviceId: 'desk', deviceName: 'Design PC', status: 'pending_approval' } },
+    { id: 'bad', status: 'working', pc: { action: 'write', path: 'x', deviceId: 'desk', status: 'working' } },
+  ])
+  assert.deepEqual(waiting!.pc, { action: 'draft', path: 'notes/report.md', deviceId: 'desk', deviceName: 'Design PC', status: 'waiting_device' })
+  assert.deepEqual(browserClick!.pc, { action: 'browser_click', path: 'app.example.com', deviceId: 'desk', deviceName: 'Design PC', status: 'pending_approval', target: '提交订单' })
+  assert.equal(browserFill!.pc?.target, null)
+  assert.equal(invalid!.pc, undefined, 'an unknown action or PC state is left out')
+})
+
 test("a thread's background work reads as the host sends it, and its capsule says what runs", () => {
   const [read] = normalizeWork([{ id: 't', status: 'working', background: [
     { id: 'w1', kind: 'workflow', name: 'after-change', activity: 'Review: diff', startedAt: 7 },

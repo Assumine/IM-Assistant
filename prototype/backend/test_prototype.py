@@ -163,6 +163,129 @@ class PrototypeTests(unittest.TestCase):
         self.assertIn("方案助手", replies[1]["text"])
         self.assertEqual(self.call("GET", "/api/state", expected=403, headers={"Origin": "https://example.test"}).keys(), {"error"})
 
+    def test_mentioned_bot_has_its_own_identity_despite_dominant_peer_and_wrong_old_reply(self):
+        self.workspace.update_bot("planner", {"name": "DeepSeek", "model_id": "live-model"})
+        self.workspace.update_bot("reviewer", {"name": "MiniMax", "model_id": "live-model"})
+        with self.workspace.transaction(write=True) as db:
+            for _ in range(13):
+                self.workspace.append(db, "welcome", "user", "@DeepSeek 继续")
+                cited = self.workspace.append(db, "welcome", "bot", "我是 DeepSeek", "planner")
+            self.workspace.append(db, "welcome", "bot", "我是 DeepSeek，应该由 MiniMax 来做", "reviewer")
+        result = self.send("welcome", "@MiniMax 设计一个方案", invoke_bots=True, bot_ids=["reviewer"],
+                           reply_to=cited["id"])
+        self.assertEqual([r["bot_id"] for r in result["replies"]], ["reviewer"])
+        self.assertEqual(len(self.received), 1)
+        system, request = self.received[0][1]["messages"]
+        identity = json.dumps({"bot_id": "reviewer", "name": "MiniMax"}, ensure_ascii=False)
+        self.assertIn("[本轮群聊身份] 你是 " + identity, system["content"])
+        self.assertIn("用户本轮点名的成员包括你：[" + identity + "]", system["content"])
+        self.assertEqual(request["role"], "user")
+        transcript, quote, speaker, task = request["content"].split("\n\n")
+        records = json.loads(transcript.split("\n", 1)[1])
+        self.assertEqual(records[-1]["bot_id"], "reviewer")
+        self.assertEqual(records[-2]["name"], "DeepSeek")
+        self.assertEqual(json.loads(quote.split("\n", 1)[1])["bot_id"], "planner")
+        self.assertEqual(speaker, "[本轮回答者] " + identity)
+        self.assertEqual(task, "[本轮用户消息]\n@MiniMax 设计一个方案")
+
+    def test_group_context_replays_old_constraints_and_resolves_their_original_sources(self):
+        with self.workspace.transaction(write=True) as db:
+            old = self.workspace.append(db, "welcome", "user", "离线运行时，文件只能留在原机。")
+            historical = self.workspace.append(db, "welcome", "user", "证据检索校验需要保留原始凭证。")
+            for n in range(35):
+                self.workspace.append(db, "welcome", "user", f"例行进度通知 {n}")
+        url = "/api/groups/welcome/context/items"
+        body = {"kind": "constraint", "source_message_id": old["id"], "text": "文件只能留在原机"}
+        initial = self.call("POST", url, body)["item"]
+        self.assertEqual(self.call("POST", url, body)["item"]["id"], initial["id"])
+        self.assertEqual(self.call("GET", "/api/groups/welcome/context/sources/" + old["id"])["source"]["text"], old["text"])
+        self.call("POST", url, {**body, "text": "允许传输"}, expected=400)
+        other = self.call("POST", "/api/groups", {"name": "另一个群"})["id"]
+        self.call("POST", f"/api/groups/{other}/context/items", body, expected=404)
+        self.call("GET", f"/api/groups/{other}/context/sources/{old['id']}", expected=404)
+        captured = []
+
+        def model(bot, history, tools, execute, instructions_extra="", should_stop=None):
+            captured.append(Models.chat_messages(history)[-1]["content"])
+            return "收到"
+
+        self.models.respond_with_tools = model
+        self.send("welcome", "按之前说的，证据检索校验要怎么做？", invoke_bots=True, bot_ids=["planner"])
+        self.assertIn(initial["id"], captured[-1])
+        self.assertIn(body["text"], captured[-1])
+        self.assertIn(historical["id"], captured[-1])
+        self.assertIn(historical["text"], captured[-1])
+        with self.workspace.transaction(write=True) as db:
+            newer = self.workspace.append(db, "welcome", "user", "离线运行允许导出脱敏副本。")
+        replacement = self.call("POST", url, {**body, "source_message_id": newer["id"], "text": newer["text"],
+                                               "replaces_id": initial["id"]})["item"]
+        self.call("POST", url, {**body, "replaces_id": initial["id"]}, expected=409)
+        self.send("welcome", "按之前的离线运行约束继续", invoke_bots=True, bot_ids=["planner"])
+        self.assertIn(newer["text"], captured[-1])
+        self.assertNotIn(body["text"], captured[-1])
+        self.assertEqual(self.call("DELETE", url + "/" + replacement["id"])["item"]["status"], "revoked")
+        with self.workspace.transaction(write=True) as db:
+            db.execute("DELETE FROM messages WHERE id=?", (old["id"],))
+        ids = {item["id"] for item in self.call("GET", url)["items"]}
+        self.assertNotIn(initial["id"], ids)
+
+    def test_group_model_history_uses_excerpts_without_altering_current_request(self):
+        def record(text, phase="历史"):
+            return {"origin": "bot", "speaker_id": "planner", "speaker": "方案助手",
+                    "phase": phase, "content": text}
+        older = "最早要求" + "前史" * 1000 + "结尾约束"
+        recent = "近期上下文" + "正文" * 200
+        latest = "上一位观点" * 900
+        request = "当前用户原文" * 900
+        quote = {"role": "user", "text": "用户明确引用的文字"}
+        source = {"group_turn": {"bot_id": "reviewer"}, "content": request, "quote": quote}
+        history = [record(older), *[record(recent) for _ in range(4)], record(latest, "本轮已发言"), source]
+        message, = Models.chat_messages(history)
+        transcript, quotation, _, task = message["content"].split("\n\n")
+        records = json.loads(transcript.split("\n", 1)[1])
+        self.assertTrue(records[0]["excerpt"])
+        self.assertEqual(len(records[0]["text"]), 180)
+        self.assertTrue(records[0]["text"].endswith("结尾约束"))
+        self.assertEqual(records[4]["text"], recent)
+        self.assertEqual(records[-1]["text"], latest)
+        self.assertEqual(json.loads(quotation.split("\n", 1)[1]), quote)
+        self.assertEqual(task.split("\n", 1)[1], request)
+        self.assertEqual(history[0]["content"], older)
+
+    def test_only_discussion_shows_prior_speaker_and_keeps_original_request_last(self):
+        for key in ("planner", "reviewer"):
+            self.workspace.update_bot(key, {"model_id": "live-model"})
+        for sequential in (False, True):
+            with self.subTest(discussion=sequential):
+                self.received.clear()
+                # Hold the second reader until the first response has actually been
+                # committed, even for a parallel round.
+                committed = Event()
+                original = self.workspace.respond
+
+                def ordered(conversation_id, bot, *args, **kwargs):
+                    if bot["id"] == "reviewer":
+                        self.assertTrue(committed.wait(2))
+                    result = original(conversation_id, bot, *args, **kwargs)
+                    committed.set()
+                    return result
+
+                self.workspace.respond = ordered
+                try:
+                    marker = "第一位本轮意见" + str(sequential)
+                    self.provider_messages.extend([{"content": marker}, {"content": "后一位回答"}])
+                    self.workspace.send("welcome", {"text": "请设计方案", "invoke_bots": True,
+                                                    "discussion": sequential})
+                finally:
+                    self.workspace.respond = original
+                self.assertEqual(len(self.received), 2)
+                first, second = [body["messages"] for _, body in self.received]
+                for messages, name in [(first, "方案助手"), (second, "复核助手")]:
+                    self.assertIn(name, messages[0]["content"])
+                    self.assertTrue(messages[-1]["content"].endswith("[本轮用户消息]\n请设计方案"))
+                self.assertEqual(marker in second[-1]["content"], sequential)
+                self.assertEqual("本轮已发言" in second[-1]["content"], sequential)
+
     def test_model_requests_receive_only_the_current_group_id(self):
         bot_id = self.call("POST", "/api/bots", {"name": "测试 Bot", "model_id": "live-model"})["id"]
         first = self.call("POST", "/api/groups", {"name": "第一群"})["id"]
@@ -583,6 +706,9 @@ class PrototypeTests(unittest.TestCase):
         self.assertIn("共识", captured["extra"])
         self.assertIn("失败回退如何验证", captured["extra"])
         self.assertNotIn("external_votes", captured["extra"])
+        self.send("welcome", "继续整理实施方案", invoke_bots=True, bot_ids=["planner"])
+        self.assertIn("采用可恢复的审计快照", captured["extra"])
+        self.assertNotIn("失败回退如何验证", captured["extra"])
         own_messages = [row["content"] for row in captured["history"] if row["role"] == "assistant"]
         self.assertTrue(any("可以先在群里确认报表" in content for content in own_messages))
 

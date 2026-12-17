@@ -23,6 +23,14 @@ import { localEntryId } from '@shared/threads'
 import { pendingCards, type ThreadModel, type ThreadSetup } from '@shared/work'
 import type { Login } from '@shared/fallbacks'
 import { HostError, type HostClient } from '../client/host-client'
+import {
+  normalizeGroupContextItem,
+  normalizeGroupContextItems,
+  normalizeGroupContextSource,
+  type GroupContextInput,
+  type GroupContextItem,
+  type GroupContextSource,
+} from '@shared/group-context'
 import { readSharedFile } from '../../shared/files.ts'
 import { errorText } from '../lib/error-text'
 import { latestOnly } from '../lib/latest-only'
@@ -177,6 +185,32 @@ export class BotStore extends BotSync {
     this.dropEntry(entry)
     this.changed()
     this.scheduleSave()
+  }
+
+  async groupContextItems(groupId: string): Promise<GroupContextItem[]> {
+    const response = await this.withLink((client) => client.call<unknown>('groupContextItems', { groupId }))
+    return normalizeGroupContextItems(response)
+  }
+
+  async confirmGroupContext(groupId: string, input: GroupContextInput): Promise<GroupContextItem> {
+    const response = await this.withLink((client) => client.call<unknown>('confirmGroupContext', {
+      groupId,
+      kind: input.kind,
+      source_message_id: input.source_message_id,
+      ...(input.text ? { text: input.text } : {}),
+      ...(input.replaces_id ? { replaces_id: input.replaces_id } : {}),
+    }, 30_000))
+    return normalizeGroupContextItem((response as { item?: unknown } | null)?.item)
+  }
+
+  async revokeGroupContext(groupId: string, itemId: string): Promise<GroupContextItem> {
+    const response = await this.withLink((client) => client.call<unknown>('revokeGroupContext', { groupId, itemId }, 30_000))
+    return normalizeGroupContextItem((response as { item?: unknown } | null)?.item)
+  }
+
+  async groupContextSource(groupId: string, messageId: string): Promise<GroupContextSource> {
+    const response = await this.withLink((client) => client.call<unknown>('groupContextSource', { groupId, messageId }))
+    return normalizeGroupContextSource((response as { source?: unknown } | null)?.source)
   }
 
   async votingSessions(groupId: string): Promise<VotingSession[]> {
@@ -960,6 +994,25 @@ export class BotStore extends BotSync {
   /** Stops one working task of the bot's box, or all of them without `taskId`. */
   stopWork(botId: string, taskId?: string, via?: 'doubleEsc') {
     this.perform((c) => c.call('stopWork', { botId, ...(taskId ? { taskId } : {}), ...(via ? { via } : {}) }))
+  }
+
+  /** Approves or rejects a PC task waiting on the current conversation's owner. */
+  async decidePcTask(taskId: string, approved: boolean): Promise<void> {
+    await this.withLink((client) => client.call('decideTask', { taskId, approved }, 30_000))
+  }
+
+  /** Stops a PC task before or while its execution PC works it. */
+  async stopPcTask(taskId: string): Promise<void> {
+    await this.withLink((client) => client.call('stopTask', { taskId }, 30_000))
+  }
+
+  /** Reads a draft's pending content only when the user asks for it; sync never carries the body. */
+  async pcTaskContent(taskId: string): Promise<string | null> {
+    const response = await this.withLink((client) => client.call<unknown>('taskDetail', { taskId }))
+    if (!response || typeof response !== 'object') return null
+    const envelope = response as Record<string, unknown>
+    const task = envelope.task && typeof envelope.task === 'object' ? envelope.task as Record<string, unknown> : envelope
+    return typeof task.content === 'string' ? task.content : null
   }
 
   /** Switches one task's model and its settings, and with `login` its agent and login (the bot's own setup stays): a

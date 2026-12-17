@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { actorProgress, ballotFor, stageSummary, stageTitle, voteStage } from './vote-activity.ts'
-import { normalizeVotingPermissions, normalizeVotingSession, VOTING_PHASES } from './voting.ts'
+import { isPrivateVotingPhase, itemTextAtVersion, normalizeVotingPermissions, normalizeVotingSession, roundItemText, roundItemVersion, unclarifiedItemLabel, VOTING_PHASES } from './voting.ts'
 
 const base = {
   id: 'vote-1', group_id: 'group:room', topic: 'Bot vote', participants: [], phase: 'complete',
@@ -59,8 +59,12 @@ test('group voting permissions normalize grants and requests independently', () 
   ])
 })
 
-test('the chat uses stable phase positions across declarations, ballots, review and decisions', () => {
-  assert.deepEqual(VOTING_PHASES.map(voteStage), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5])
+test('legacy and versioned votes each use their stable phase rail', () => {
+  const at = (phase: typeof VOTING_PHASES[number], protocol: 1 | 2) => normalizeVotingSession({ ...base, phase, status: 'running', protocol })!
+  const legacy = ['submission', 'abstention_1', 'ballot_1', 'challenge', 'challenge_review', 'reply', 'reply_review', 'campaign', 'campaign_review', 'abstention_2', 'ballot_2', 'complete'] as const
+  assert.deepEqual(legacy.map((phase) => voteStage(at(phase, 1))), [0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 5])
+  const versioned = ['draft', 'quality_review', 'quality_correction', 'abstention_1', 'ballot_1', 'challenge', 'reply', 'revision', 'campaign', 'campaign_review', 'abstention_2', 'ballot_2', 'complete'] as const
+  assert.deepEqual(versioned.map((phase) => voteStage(at(phase, 2))), [0, 0, 0, 1, 1, 2, 2, 2, 3, 3, 4, 4, 4])
   const snapshot = normalizeVotingSession({
     ...base, phase: 'abstention_1', status: 'running',
     rounds: { 1: { declarations: { a: true, b: false, c: null } } },
@@ -141,4 +145,40 @@ test('report voting shows each actual position and pauses for a human without an
   assert.equal(stageTitle(session), '等待人工裁定')
   assert.equal(actorProgress(session, 'c').label, '同意举报')
   assert.equal(actorProgress(session, 'c').motion, '')
+})
+
+test('private protocol phases never expose participant progress', () => {
+  const session = normalizeVotingSession({
+    ...base, phase: 'quality_review', status: 'running', protocol: 2,
+    stage: { actors: [], completed: [], pending: [] }, progress: { expected: 0, submitted: 0 },
+  })!
+  assert.equal(isPrivateVotingPhase(session.phase), true)
+  assert.equal(session.protocol, 2)
+  assert.equal(session.stage.actors.length, 0)
+  assert.equal(session.progress.expected, 0)
+  assert.match(stageSummary(session), /质量审查私密/)
+})
+
+test('rounds preserve voted text while current items expose the final revision', () => {
+  const session = normalizeVotingSession({
+    ...base, phase: 'revision', status: 'running', protocol: 2,
+    items: [{ id: 'x', author_id: 'a', text: '终稿说明', version: 2, state: 'active' }],
+    rounds: {
+      1: { item_versions: { x: 1 }, item_texts: { x: '首轮原文' }, declarations: { a: true }, submitted_ballots: { a: { self_vote: 'x', external_votes: [] } } },
+      2: { item_versions: { x: 2 }, item_texts: { x: '终稿说明' } },
+    },
+    replies: [{ id: 'r', item_id: 'x', author_id: 'a', disposition: 'unclarified', item_version: 1 }],
+    revisions: [{ item_id: 'x', author_id: 'a', reply_id: 'r', from_version: 1, to_version: 2, before: '首轮原文', after: '终稿说明', diff: [{ op: 'replace', before: '原文', after: '说明' }] }],
+  })!
+  assert.equal(roundItemVersion(session, '1', 'x'), 1)
+  assert.equal(roundItemText(session, '1', 'x'), '首轮原文')
+  assert.equal(roundItemVersion(session, '2', 'x'), 2)
+  assert.equal(roundItemText(session, '2', 'x'), '终稿说明')
+  assert.equal(itemTextAtVersion(session, 'x', 1), '首轮原文')
+  assert.equal(itemTextAtVersion(session, 'x', 2), '终稿说明')
+  assert.deepEqual(ballotFor(session, '1', 'a')?.lines, ['自投 #1 v1 首轮原文'])
+  assert.equal(unclarifiedItemLabel(session, 'x'), '未澄清 · 次轮仍为有效候选')
+  session.items[0]!.state = 'locked'
+  delete session.rounds['2'].item_versions
+  assert.equal(unclarifiedItemLabel(session, 'x'), '未澄清')
 })

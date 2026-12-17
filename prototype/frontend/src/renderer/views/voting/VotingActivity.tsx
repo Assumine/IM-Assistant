@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { actorProgress, ballotFor, proposalLabel, stageTitle, votingIssue } from '@shared/vote-activity'
-import { asRecord, fieldNumber, fieldText, VOTING_PHASE_LABELS, type VotingPhase, type VotingSession } from '@shared/voting'
+import { asRecord, fieldNumber, fieldText, isPrivateVotingPhase, VOTING_PHASE_LABELS, type VotingPhase, type VotingSession } from '@shared/voting'
 import { BotAvatar } from '../../components/Avatar'
 import { Icon } from '../../components/Icon'
 import { Text } from '../../components/Text'
@@ -37,6 +37,24 @@ export function LiveCounts({ session }: { session: VotingSession }) {
   </div>
 }
 
+/** The three private preparation phases have no participant-level progress to expose. */
+export function PrivateVotingNotice({ phase, compact = false }: { phase: VotingPhase; compact?: boolean }) {
+  const title = phase === 'draft' ? '草稿私密进行' : phase === 'quality_review' ? '质量审查私密进行' : '作者正在修正草稿'
+  const detail = phase === 'draft'
+    ? '各模型独立起草，草稿只有作者与系统可见；确认提交时同步校验格式。'
+    : phase === 'quality_review'
+      ? '系统只复核实质重复或明显跑题，格式已在提交确认时校验；越界举报在内容公示后进入独立合并窗口。'
+      : '被标记的作者统一修正草稿；首轮投票前一次性公示有效条目。'
+  return <section className={`vote-private-phase${compact ? ' compact' : ''}`} aria-label={title}>
+    <span className="vote-private-icon"><Icon name="lock.shield" size={15} /></span>
+    <div>
+      <Text size="caption" weight="semibold">{title}</Text>
+      <Text size="footnote" tone="secondary">{detail}</Text>
+      {!compact ? <Text size="footnote" tone="tertiary">全部完成后统一公示，不显示参与者姓名或逐人提交进度。</Text> : null}
+    </div>
+  </section>
+}
+
 /** The details sheet shows the full ballot and each participant’s activity. */
 export function VotingActivity({ session, disconnected = false }: { session: VotingSession; disconnected?: boolean }) {
   const store = useStore()
@@ -44,6 +62,7 @@ export function VotingActivity({ session, disconnected = false }: { session: Vot
   const report = session.reports.find((row) => row.id === session.stage.report_id)
   const waiting = session.status === 'awaiting_human'
   const phaseKey = session.phase + ':' + (session.stage.report_id ?? session.mode)
+  if (isPrivateVotingPhase(session.phase)) return <PrivateVotingNotice phase={session.phase} />
   const progress = session.stage.actors.map((id) => actorProgress(session, id))
   const failed = progress.filter((item) => item.state === 'failed').length
   const caption = submitted + '/' + expected + (session.phase.startsWith('ballot') ? ' 已投票' : ' 已提交')

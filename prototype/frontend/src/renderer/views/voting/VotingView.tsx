@@ -11,7 +11,13 @@ import {
   asRecord,
   fieldNumber,
   fieldText,
+  isPrivateVotingPhase,
+  itemTextAtVersion,
+  itemVersion,
   phaseIndex,
+  roundItemText,
+  roundItemVersion,
+  unclarifiedItemLabel,
   VOTING_PHASE_LABELS,
   voteEnded,
   type VotingParticipant,
@@ -22,7 +28,8 @@ import {
 import { VotingAccessPanel } from './VotingPermission'
 import { BallotLedger, VotingActivity, VotingIssues } from './VotingActivity'
 import { useVotingIndex, useVotingSession } from './useVoting'
-import { stageTitle, voteStage, VOTE_STAGES } from '@shared/vote-activity'
+import { VotingRevisions, replyDisposition } from './VotingRevisions'
+import { stageTitle, voteStage, voteStages } from '@shared/vote-activity'
 import './voting.css'
 
 const DEFAULT_SECONDS = 120
@@ -356,11 +363,12 @@ function SessionView({ session, disconnected, onDecide }: {
       {ended ? <SessionParticipants session={session} /> : <VotingActivity session={session} disconnected={disconnected} />}
       {session.result && <Result session={session} />}
       <Reports session={session} onDecide={onDecide} />
-      {!ended && <PhaseRail phase={session.phase} />}
+      {!ended && <PhaseRail session={session} />}
       <Items session={session} />
       {reached('ballot_1') && <Ballots session={session} roundKey="1" title="第一轮投票" />}
       {reached('challenge') && <Collection phase="challenge" name="质疑" icon="bubble.left" rows={session.challenges} session={session} />}
       {reached('reply') && <Collection phase="reply" name="回复" icon="arrowshape.turn.up.left" rows={session.replies} session={session} />}
+      {reached('revision') && <VotingRevisions session={session} />}
       {reached('campaign') && <Collection phase="campaign" name="竞选陈述" icon="speaker.wave.2" rows={session.campaigns} session={session} />}
       {reached('ballot_2') && <Ballots session={session} roundKey="2" title="第二轮投票" />}
       <Audit session={session} />
@@ -386,11 +394,12 @@ function SessionParticipants({ session }: { session: VotingSession }) {
   )
 }
 
-function PhaseRail({ phase }: { phase: VotingPhase }) {
-  const current = voteStage(phase)
+function PhaseRail({ session }: { session: VotingSession }) {
+  const current = voteStage(session)
+  const stages = voteStages(session)
   return (
     <ol className="voting-phases" aria-label="投票阶段">
-      {VOTE_STAGES.map(([start, label], index) => (
+      {stages.map(([start, label], index) => (
         <li key={start} className={index < current ? 'done' : ''} aria-current={index === current ? 'step' : undefined}>
           {index < current && <Icon name="checkmark" size={10} color="var(--added)" />}
           {label}
@@ -401,6 +410,7 @@ function PhaseRail({ phase }: { phase: VotingPhase }) {
 }
 
 function Items({ session }: { session: VotingSession }) {
+  if (isPrivateVotingPhase(session.phase)) return null
   if (!session.items.length) return <EmptyStage text={session.phase === 'submission' ? '正在收集结论。' : '当前没有有效条目。'} />
   return (
     <section className="voting-section">
@@ -418,6 +428,8 @@ function Items({ session }: { session: VotingSession }) {
                 <span className="voting-spacer" />
                 {fieldNumber(item, 'locked_round') ? <Text size="footnote" tone="secondary">第 {fieldNumber(item, 'locked_round')} 轮锁定</Text> : null}
                 {itemExitLabel(session, fieldText(item, 'id')) ? <Text size="footnote" tone="danger">{itemExitLabel(session, fieldText(item, 'id'))}</Text> : null}
+                {unclarifiedItemLabel(session, fieldText(item, 'id')) ? <span className="voting-unanswered">{unclarifiedItemLabel(session, fieldText(item, 'id'))}</span> : null}
+                {session.protocol === 2 ? <span className="voting-version-pill">v{itemVersion(item)}</span> : null}
                 <span className={`voting-state ${state}`}>{statusLabel(state)}</span>
               </HStack>
               <Text size="callout" lines={8}>{fieldText(item, 'text', 'content', 'summary', 'proposal') || '未填写结论'}</Text>
@@ -465,6 +477,9 @@ function CollectionRow({ row, session }: { row: VotingRecord; session: VotingSes
   const participant = participantFor(session, row)
   const itemId = fieldText(row, 'item_id')
   const item = session.items.find((candidate) => fieldText(candidate, 'id') === itemId)
+  const version = fieldNumber(row, 'item_version', item ? itemVersion(item) : 1)
+  const disposition = replyDisposition(row)
+  const unclear = unclarifiedItemLabel(session, itemId)
   const point = fieldText(row, 'point')
   const basis = fieldText(row, 'basis')
   const first = fieldText(row, 'first')
@@ -472,10 +487,11 @@ function CollectionRow({ row, session }: { row: VotingRecord; session: VotingSes
   const unanswered = row.unanswered === true
   return (
     <div className="voting-collection-row">
-      <HStack gap={6}><Text size="footnote" weight="semibold" tone="secondary">{participant?.name || '模型'}</Text>{item ? <Text size="footnote" tone="tertiary" truncate>· {fieldText(item, 'text')}</Text> : null}<span className="voting-spacer" />{unanswered ? <span className="voting-unanswered">未回复</span> : null}</HStack>
+      <HStack gap={6}><Text size="footnote" weight="semibold" tone="secondary">{participant?.name || '模型'}</Text>{item ? <Text size="footnote" tone="tertiary" truncate>· {session.protocol === 2 ? `v${version} ` : ''}{itemTextAtVersion(session, itemId, session.protocol === 2 ? version : undefined)}</Text> : null}<span className="voting-spacer" />{disposition ? <span className={`voting-unanswered${disposition === '未澄清' ? ' attention' : ''}`}>{disposition}</span> : unanswered ? <span className="voting-unanswered">未回复</span> : null}</HStack>
       {point ? <Text size="callout">{point}</Text> : null}
       {basis ? <Text size="footnote" tone="secondary">依据：{basis}</Text> : null}
       {first || second ? <Text size="callout">{first}{first && second ? ' ' : ''}{second}</Text> : null}
+      {unclear ? <Text size="footnote" tone="attention">{unclear}</Text> : null}
     </div>
   )
 }
@@ -508,7 +524,7 @@ function Ballots({ session, roundKey, title }: { session: VotingSession; roundKe
             const common = record.common_priority === true
             return (
               <div key={id} className="voting-count-row">
-                <Text size="footnote" tone="text" className="voting-count-copy">#{session.items.findIndex((row) => row.id === id) + 1} {itemText(session, id)}</Text>
+                <Text size="footnote" tone="text" className="voting-count-copy">#{session.items.findIndex((row) => row.id === id) + 1} {session.protocol === 2 ? `v${roundItemVersion(session, roundKey, id)} ` : ''}{roundItemText(session, roundKey, id)}</Text>
                 <Text size="footnote" tone="tertiary" tabular>自投 {self ? '是' : '否'} · 外 {external} · 总 {total}</Text>
                 {consensus ? <span className="voting-count-badge consensus">共识</span> : common ? <span className="voting-count-badge common">共同优先</span> : null}
               </div>

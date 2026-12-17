@@ -119,12 +119,18 @@ interface LocalTask {
   bot_id: string | null
   requested_device_id: string | null
   device_id: string
+  execution?: 'pc'
+  path?: string
+  target?: string | null
+  content?: string | null
+  cancel_requested?: boolean
   action: string
   status: string
   result: string | null
   message_id: string | null
   created_at: string
   approval_mode: string
+  startedAt?: string | number
   updatedAt?: string
   research?: WorkTask['research']
   threadTitle?: string
@@ -194,7 +200,7 @@ const GROUP_ACTION_LABELS: Record<string, string> = {
 }
 
 const taskStatus = (status: string): WorkTask['status'] => {
-  if (status === 'pending_approval') return 'needsYou'
+  if (status === 'pending_approval' || status === 'verification_required') return 'needsYou'
   if (status === 'waiting_device') return 'waiting'
   if (status === 'stopped') return 'stopped'
   if (status === 'completed') return 'done'
@@ -379,7 +385,7 @@ export class LocalHost {
         wait: task.status === 'waiting_device' ? { kind: 'next', ahead: 1 } : null,
         cutIn: false,
         createdAt: new Date(task.created_at).getTime(),
-        startedAt: null,
+        startedAt: task.startedAt ? new Date(task.startedAt).getTime() : null,
         endedAt: task.status === 'pending_approval' || task.status === 'waiting_device' || task.status === 'working' ? null : new Date(task.updatedAt ?? task.created_at).getTime(),
         result: task.result ?? '',
         source: null,
@@ -394,7 +400,18 @@ export class LocalHost {
         background: [],
         pr: null,
         origin: 'user',
-        dot: task.status === 'pending_approval' ? 'needsYou' : null,
+        dot: task.status === 'pending_approval' || task.status === 'verification_required' ? 'needsYou' : null,
+        ...(task.execution === 'pc' && task.path ? {
+          pc: {
+            action: task.action as 'inspect' | 'summarize' | 'draft' | 'browser_snapshot' | 'browser_click' | 'browser_fill',
+            path: task.path,
+            target: task.target ?? null,
+            deviceId: task.device_id,
+            deviceName: state.devices.find((device) => device.id === task.device_id)?.name ?? task.device_id,
+            status: task.status as 'pending_approval' | 'waiting_device' | 'working' | 'completed' | 'failed' | 'stopped' | 'denied' | 'verification_required',
+            ...(task.cancel_requested === true ? { cancelRequested: true } : {}),
+          },
+        } : {}),
       }))
   }
 
@@ -942,7 +959,10 @@ export class LocalHost {
       }
       case 'stopWork': {
         const taskId = str('taskId')
-        if (taskId) await this.request(`/threads/${encodeURIComponent(taskId)}/stop`, 'POST', {})
+        if (taskId) {
+          const pcTask = this.state?.tasks.find((task) => task.id === taskId && task.execution === 'pc')
+          await this.request(pcTask ? `/tasks/${encodeURIComponent(taskId)}/stop` : `/threads/${encodeURIComponent(taskId)}/stop`, 'POST', {})
+        }
         return {}
       }
       case 'react': {
@@ -1159,6 +1179,10 @@ export class LocalHost {
       }
       case 'dropWork':
         return this.request(`/tasks/${encodeURIComponent(str('taskId'))}`, 'DELETE')
+      case 'taskDetail':
+        return this.request(`/tasks/${encodeURIComponent(str('taskId'))}`)
+      case 'stopTask':
+        return this.request(`/tasks/${encodeURIComponent(str('taskId'))}/stop`, 'POST', {})
       case 'decideTask':
         return this.request(`/tasks/${encodeURIComponent(str('taskId'))}/decision`, 'POST', { approved: b.approved === true })
       case 'promoteBot': {
@@ -1179,6 +1203,29 @@ export class LocalHost {
       }
       case 'workflows':
         return this.request('/workflows')
+      case 'pluginCatalog':
+        return this.request('/plugins')
+      case 'refreshPlugins':
+        return this.request('/plugins/refresh', 'POST', {})
+      case 'installPlugin':
+        return this.request('/plugins/install', 'POST', b)
+      case 'configurePlugin':
+        return this.request('/plugins/configure', 'POST', b)
+      case 'paths':
+        return this.request('/paths')
+      case 'savePath':
+        return this.request('/paths', 'POST', b)
+      case 'deletePath':
+        return this.request(`/paths/${encodeURIComponent(str('id'))}`, 'DELETE')
+      case 'preflightPath':
+      case 'startPathRun': {
+        const { id, ...payload } = b
+        return this.request(`/paths/${encodeURIComponent(String(id))}/${method === 'preflightPath' ? 'preflight' : 'runs'}`, 'POST', payload)
+      }
+      case 'pathRun':
+        return this.request(`/path-runs/${encodeURIComponent(str('id'))}`)
+      case 'pathRunAction':
+        return this.request(`/path-runs/${encodeURIComponent(str('id'))}/${encodeURIComponent(str('action'))}`, 'POST', b.payload ?? {})
       case 'workflow':
         return this.request(`/workflows/${encodeURIComponent(str('id'))}`)
       case 'createWorkflow':
@@ -1238,6 +1285,59 @@ export class LocalHost {
           violation: b.violation === true,
           ...(typeof b.reason === 'string' && b.reason.trim() ? { reason: b.reason.trim() } : {}),
         })
+      case 'groupProposal': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/proposal`)
+      }
+      case 'createGroupProposal': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        const writer = str('writer_id') || str('writerId')
+        const memberIds = (Array.isArray(b.member_ids) ? b.member_ids : Array.isArray(b.memberIds) ? b.memberIds : [])
+          .filter((id): id is string => typeof id === 'string')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/proposal`, 'POST', {
+          title: str('title'),
+          goal: str('goal'),
+          constraints: typeof b.constraints === 'string' ? b.constraints : '',
+          writer_id: writer,
+          member_ids: memberIds,
+          include_owner: b.include_owner === true,
+          phase_seconds: typeof b.phase_seconds === 'number' ? b.phase_seconds : 120,
+          draft_paragraphs: typeof b.draft_paragraphs === 'number' ? b.draft_paragraphs : 3,
+        })
+      }
+      case 'proposalSnapshot': {
+        const query = typeof b.after === 'number' && Number.isInteger(b.after) ? `?after=${b.after}` : ''
+        return this.request(`/proposals/${encodeURIComponent(str('proposalId'))}${query}`)
+      }
+      case 'proposalAction': {
+        const payload = b.payload && typeof b.payload === 'object' && !Array.isArray(b.payload)
+          ? b.payload as Record<string, unknown>
+          : {}
+        return this.request(`/proposals/${encodeURIComponent(str('proposalId'))}/actions`, 'POST', payload)
+      }
+      case 'groupContextItems': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/context/items`)
+      }
+      case 'confirmGroupContext': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/context/items`, 'POST', {
+          kind: str('kind'),
+          source_message_id: str('source_message_id') || str('sourceMessageId'),
+          ...(typeof b.text === 'string' && b.text ? { text: b.text } : {}),
+          ...(typeof b.replaces_id === 'string' && b.replaces_id ? { replaces_id: b.replaces_id } : {}),
+        })
+      }
+      case 'revokeGroupContext': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        const itemId = str('itemId') || str('item_id')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/context/items/${encodeURIComponent(itemId)}`, 'DELETE')
+      }
+      case 'groupContextSource': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        const messageId = str('messageId') || str('message_id')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/context/sources/${encodeURIComponent(messageId)}`)
+      }
       case 'startResearchRun': {
         const { result } = await this.request<{ result: { runId: string } }>(
           `/bots/${encodeURIComponent(str('owner'))}/agent-tools`, 'POST', {

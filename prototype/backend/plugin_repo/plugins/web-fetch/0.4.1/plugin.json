@@ -1,0 +1,43 @@
+{
+  "name": "web-fetch",
+  "version": "0.4.1",
+  "input": {
+    "type": "object",
+    "properties": {
+      "url": {
+        "type": "string"
+      }
+    },
+    "required": [
+      "url"
+    ],
+    "additionalProperties": false
+  },
+  "steps": [
+    {
+      "op": "http",
+      "fn": "get",
+      "in": {
+        "url": "$input.url"
+      },
+      "out": "page"
+    }
+  ],
+  "output": {
+    "type": "object",
+    "properties": {
+      "text": {
+        "type": "string"
+      },
+      "status": {
+        "type": "integer"
+      }
+    },
+    "required": [
+      "text",
+      "status"
+    ],
+    "additionalProperties": false
+  },
+  "result": "$page"
+}
