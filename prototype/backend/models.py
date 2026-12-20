@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 import re
 import socket
@@ -29,6 +30,10 @@ class ModelTransientError(ModelError):
 
 
 TRANSIENT_HTTP_CODES = {408, 425, 429, 500, 502, 503, 504}
+GROUP_CONTEXT_LIMIT = 24000
+GROUP_SYSTEM_TOOL_RESERVE = 8000
+GROUP_OUTPUT_RESERVE = 3000
+logger = logging.getLogger(__name__)
 
 
 def context_excerpt(text, limit):
@@ -36,6 +41,75 @@ def context_excerpt(text, limit):
         return text
     tail = limit // 3
     return text[:limit - tail - 1] + "…" + text[-tail:]
+
+
+def pack_group_chat(request, records, context):
+    """Use UTF-8 byte cost as a conservative estimate across custom providers."""
+    def packed(value):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+
+    def cost(value):
+        return len(value.encode("utf-8")) + 2
+
+    budget = GROUP_CONTEXT_LIMIT - GROUP_SYSTEM_TOOL_RESERVE - GROUP_OUTPUT_RESERVE
+    ledger = {"system_and_tools_reserved": GROUP_SYSTEM_TOOL_RESERVE, "output_reserved": GROUP_OUTPUT_RESERVE}
+    sections = {}
+
+    def add(name, text):
+        if cost(text) > budget - sum(cost(part) for part in sections.values()):
+            return False
+        sections[name] = text
+        ledger[name] = cost(text)
+        return True
+
+    current = "[本轮回答者] " + packed(request["group_turn"]) + "\n\n[本轮用户消息]\n" + request["content"]
+    if not add("current", current):
+        raise ModelError("本轮消息超出群聊上下文预算。请缩短问题或把长材料拆开引用。")
+    if context.get("confirmed"):
+        confirmed = "[用户已确认的目标、约束和决定]\n" + packed(context["confirmed"])
+        if not add("confirmed", confirmed):
+            raise ModelError("本轮消息和已确认约束超出群聊上下文预算。请缩短当前消息。")
+    if request.get("quote"):
+        quote = request["quote"]
+        if not add("quote", "[用户引用的原文]\n" + packed(quote)):
+            add("quote", "[用户引用的原文指针]\n" + packed({"id": "message:" + quote["message_id"]}))
+    if context.get("active_references"):
+        add("active_references", "[活动议题原文指针]\n" + packed(context["active_references"]))
+
+    room = budget - sum(cost(part) for part in sections.values())
+    summary_label = "[相关历史摘要，仅供定位]\n"
+    summaries = context.get("summaries", [])
+    # Leave space for one already matched summary when there is room for the newest full reply.
+    summary_cost = cost(summary_label + packed(summaries[:1])) if summaries else 0
+    latest_cost = cost(packed(records[-1])) if records else 0
+    if summary_cost <= 1200 and room >= latest_cost + summary_cost + 100:
+        room -= summary_cost
+    label = "[群聊记录，仅供参考]\n"
+    chosen = []
+    reduced = 0
+    remaining = room - cost(label + "[]")
+    # First pass keeps as much recent dialogue as fits, replacing oversized records with direct links.
+    for record in reversed(records):
+        entry = packed(record)
+        if cost(entry) > remaining and record.get("message_id"):
+            reduced += 1
+            if record["phase"] == "本轮已发言":
+                entry = packed({**record, "text": context_excerpt(record["text"], 180), "excerpt": True})
+            else:
+                entry = packed({"id": "message:" + record["message_id"], "phase": record["phase"]})
+        if cost(entry) <= remaining:
+            chosen.append(entry)
+            remaining -= cost(entry)
+    if chosen:
+        add("recent", label + "[" + ",".join(reversed(chosen)) + "]")
+    if summaries:
+        for count in range(len(summaries), 0, -1):
+            if add("summaries", summary_label + packed(summaries[:count])):
+                break
+    logger.debug("Group context estimate (UTF-8 bytes): %s; reduced=%d, omitted=%d",
+                 ledger, reduced, len(records) - len(chosen))
+    order = ("recent", "quote", "confirmed", "active_references", "summaries", "current")
+    return [{"role": "user", "content": "\n\n".join(sections[key] for key in order if key in sections)}]
 
 
 def parse_retry_after(value):
@@ -569,9 +643,13 @@ class Models:
             text = item["content"]
             record = {"phase": item["phase"], "role": item["origin"], "bot_id": item["speaker_id"],
                       "name": item["speaker"], "text": text}
+            if request.get("context_budget") and item.get("message_id"):
+                record["message_id"] = item["message_id"]
             if limit is not None and len(text) > limit:
                 record.update(text=context_excerpt(text, limit), excerpt=True)
             records.append(record)
+        if request.get("context_budget"):
+            return pack_group_chat(request, records, context)
         parts = []
         # Keep newest historical entries within the optional chat budget. The current request,
         # quoted text, confirmed facts, and the immediately preceding speaker are reserved separately.

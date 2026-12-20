@@ -139,7 +139,7 @@ export function PathRunPanel({ runId, onClose, onChanged }: {
                   <Text weight="semibold">{step.step_id}</Text>
                   <span className="path-step-kind">{step.kind}</span>
                   <span className={`path-status tone-${step.status === 'failed' ? 'danger' : step.status === 'approval' ? 'attention' : step.status === 'done' ? 'added' : 'secondary'}`}>{step.status}</span>
-                  {step.tool ? <Text size="caption" tone="secondary">{step.tool}{step.version ? `@${step.version}` : ''}</Text> : null}
+                  {step.tool ? <Text size="caption" tone="secondary">{step.tool}{step.version ? `@${step.version}` : ''}{step.action ? `/${step.action}` : ''}</Text> : null}
                   {step.nondeterministic ? <Text size="caption" tone="attention">非确定性</Text> : null}
                   <Text size="caption" tone="secondary">第 {step.attempt} 次 · {step.elapsed_ms} ms</Text>
                 </HStack>
@@ -149,7 +149,10 @@ export function PathRunPanel({ runId, onClose, onChanged }: {
                   <summary>运行记录</summary>
                   <div className="path-step-record-grid">
                     <span>参数摘要</span><code>{step.params_hash ?? '未生成（参数映射失败）'}</code>
-                    <span>输出摘要</span><code>{step.output_hash ?? '暂无输出摘要'}</code>
+                    {step.code_sha256 ? <><span>代码摘要</span><code>{step.code_sha256}</code></> : null}
+                    {step.input_sha256 ? <><span>输入摘要</span><code>{step.input_sha256}</code></> : null}
+                    <span>输出摘要</span><code>{step.output_sha256 ?? step.output_hash ?? '暂无输出摘要'}</code>
+                    {step.failure_class ? <><span>失败分类</span><code>{step.failure_class}</code></> : null}
                   </div>
                   {step.failures?.length ? (
                     <div className="path-step-failures">
@@ -177,7 +180,7 @@ export function PathRunPanel({ runId, onClose, onChanged }: {
         <section className="path-run-section">
           <Text weight="semibold">本次插件版本</Text>
           {Object.entries(run.versions).map(([step, version]) => (
-            <HStack gap={8} key={step} wrap><Text size="caption">{step}</Text><Text size="caption" tone="secondary">{version.name}@{version.version} · {version.sha256.slice(0, 12)}</Text></HStack>
+            <HStack gap={8} key={step} wrap><Text size="caption">{step}</Text><Text size="caption" tone="secondary">{version.name}@{version.version}{version.action ? `/${version.action}` : ''} · {version.sha256.slice(0, 12)}</Text></HStack>
           ))}
         </section>
       ) : null}

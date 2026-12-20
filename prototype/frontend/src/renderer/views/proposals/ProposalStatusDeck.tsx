@@ -107,11 +107,13 @@ export function ProposalStatusDeck({ proposal, now, busy, runAction, onOpenIssue
   const voters = proposalVoters(proposal)
   const threshold = voteThreshold(voters.length)
   const effectiveThreshold = summary ? voteThreshold(summary.voters.length) : threshold
-  const deadlineText = formatCountdown(proposal.deadline, now)
+  const deadlineText = proposal.paused ? '' : formatCountdown(proposal.deadline, now)
   const currentIndex = phaseIndex(proposal.phase)
   const primary = primaryFor(proposal, Boolean(busy))
   const pendingCount = pending.length
-  const stageDetail = proposal.phase === 'published'
+  const stageDetail = proposal.paused
+    ? '已暂停 · 倒计时冻结'
+    : proposal.phase === 'published'
     ? '流程已完成'
     : proposal.phase === 'frozen'
       ? blocked.length || open.length ? '待处理阻断与投票' : '可以发布'
@@ -122,7 +124,8 @@ export function ProposalStatusDeck({ proposal, now, busy, runAction, onOpenIssue
           : `时限 ${formatStageLimit(proposal.phase_seconds)}`
   const draftRunning = proposal.activity.draft?.state === 'running'
   const automaticPrimary = Boolean(
-    proposal.auto_advance
+    !proposal.paused
+    && proposal.auto_advance
     && primary
     && (primary.action === 'advance' || (primary.action === 'finish_draft' && draftRunning)),
   )
@@ -170,16 +173,38 @@ export function ProposalStatusDeck({ proposal, now, busy, runAction, onOpenIssue
       </div>
 
       <div className="proposal-deck-actions">
-        {automaticPrimary ? (
-          <span className="proposal-auto-primary">
-            <Spinner size={11} />
-            <span>{automaticLabel}</span>
-          </span>
-        ) : primary ? (
-          <Button kind="primary" disabled={primary.disabled} onClick={() => executePrimary(primary)}>{primary.label}</Button>
-        ) : proposal.phase === 'published' && proposal.issues.length ? (
-          <Button kind="secondary" onClick={() => onOpenIssues()}>查看可重开议题</Button>
-        ) : <span className="proposal-headline-note">方案已发布</span>}
+        <div className="proposal-deck-main-actions">
+          {proposal.paused ? (
+            <span className="proposal-paused-label">
+              <Icon name="pause.circle" size={12} />
+              <span>已暂停</span>
+            </span>
+          ) : automaticPrimary ? (
+            <span className="proposal-auto-primary">
+              <Spinner size={11} />
+              <span>{automaticLabel}</span>
+            </span>
+          ) : primary ? (
+            <Button kind="primary" disabled={primary.disabled} onClick={() => executePrimary(primary)}>{primary.label}</Button>
+          ) : proposal.phase === 'published' && proposal.issues.length ? (
+            <Button kind="secondary" onClick={() => onOpenIssues()}>查看可重开议题</Button>
+          ) : <span className="proposal-headline-note">方案已发布</span>}
+          {proposal.phase !== 'published' ? (
+            <Button
+              kind="secondary"
+              className="proposal-pause-button"
+              disabled={Boolean(busy)}
+              onClick={() => void runAction(proposal.paused ? 'resume' : 'pause', {}, proposal.paused ? '方案已继续' : '方案已暂停')}
+            >
+              <Icon name={proposal.paused ? 'play.circle' : 'pause.circle'} size={12} />
+              <span>
+                {proposal.paused
+                  ? (['discussion', 'review'].includes(proposal.phase) ? '继续讨论' : '继续方案')
+                  : (['discussion', 'review'].includes(proposal.phase) ? '暂停讨论' : '暂停方案')}
+              </span>
+            </Button>
+          ) : null}
+        </div>
         <button
           type="button"
           className={`proposal-overview-toggle${overviewOpen ? ' on' : ''}`}
@@ -190,7 +215,7 @@ export function ProposalStatusDeck({ proposal, now, busy, runAction, onOpenIssue
           <Icon name={overviewOpen ? 'chevron.up' : 'chevron.down'} size={10} weight="semibold" />
         </button>
       </div>
-      {primary?.reason ? <div className="proposal-action-hint">{primary.reason}</div> : null}
+      {!proposal.paused && primary?.reason ? <div className="proposal-action-hint">{primary.reason}</div> : null}
 
       <Dialog
         open={publishDialog}

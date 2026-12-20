@@ -6,10 +6,12 @@ from time import sleep, time_ns
 from uuid import uuid4
 
 import plugin_runtime
+import web_search
 from api_fields import ApiError, boolean, find, text_field
 from models import ChatTurn, ModelError, ModelInterrupted, provider_tag
 from plugin_catalog import Catalog
-from plugin_spec import Plan, bounded, check_wiring, digest, encode, fields, mapped, reference, require, validate
+from plugin_spec import (Plan, bounded, check_wiring, digest, encode, fields, mapped, reference, require,
+                         validate, python_code_sha256)
 
 SUMMARY = ("id", "path_id", "title", "bind_bot", "status", "started_at", "updated_at", "error", "warnings", "request_id")
 ACTIVE = ("running", "approval")
@@ -142,9 +144,15 @@ class Paths:
             with self.ws.transaction() as db:
                 for name, in db.execute("SELECT name FROM plugin_grants WHERE bot=?", (actor,)):
                     if self.plugins.grant(db, actor, name)["enabled"]:
-                        meta, plugin = self.plugins.resolve(db, actor, name, "")
-                        result["plugins"].append({"name": name, "version": meta["version"],
-                                                  "input": plugin["input"], "output": plugin["output"]})
+                        meta, plugin = self.plugins.enabled_package(db, actor, name, "")
+                        if "actions" in plugin:
+                            actions = {action: {"tool": f"{name}@{meta['version']}/{action}",
+                                                "input": spec["input"], "output": spec["output"]}
+                                       for action, spec in plugin["actions"].items()}
+                            result["plugins"].append({"name": name, "version": meta["version"], "actions": actions})
+                        else:
+                            result["plugins"].append({"name": name, "version": meta["version"],
+                                                      "input": plugin["input"], "output": plugin["output"]})
             return result
         if tool == "paths_status":
             return self.get(text_field(args.get("run_id"), "运行", 150), {}, actor=actor)
@@ -220,6 +228,8 @@ class Paths:
                 sources[key] = node.get("input_schema", {})
             if node["kind"] == "reason":
                 sources[key] = node["out_schema"]
+            if node["kind"] == "python":
+                sources[key] = node["output_schema"]
             if key in plan.tools:
                 meta, plugin = self.plugins.resolve(db, bot["id"], *plan.tools[key])
                 versions[key] = meta
@@ -272,13 +282,16 @@ class Paths:
         if node["kind"] == "tool":
             key = node["id"]
             old = run["versions"][key]
-            meta, plugin = self.plugins.resolve(db, bot["id"], old["name"], old["version"])
+            meta, plugin = self.plugins.resolve(db, bot["id"], old["name"], old["version"], old.get("action", ""))
             require(meta["sha256"] == old["sha256"], "运行快照与插件不一致", 409)
             return plugin
         if node["kind"] == "reason":
             model = run["model"]
             require(bot["model_id"] == model["id"] and self.ws.models.matches_provider(model["id"], model["tag"]),
                     "绑定模型已变更，请重新运行", 409)
+        if node["kind"] == "python":
+            require(node.get("code_sha256", python_code_sha256(node["code"])) == python_code_sha256(node["code"]),
+                    "Python 节点源码与契约 hash 不一致", 409)
 
     def action(self, key, action, payload):
         with self.ws.transaction(True) as db:
@@ -342,7 +355,12 @@ class Paths:
             return run["input"]
         if kind == "approval":
             return node["message"]
-        field = {"tool": "params", "reason": "input", "condition": "on", "output": "from"}[kind]
+        field = {"tool": "params", "reason": "input", "python": "input", "condition": "on", "output": "from"}[kind]
+        if kind == "condition":
+            try:
+                return mapped(node[field], ctx)
+            except ApiError:
+                return None
         return mapped(node[field], ctx)
 
     @staticmethod
@@ -358,8 +376,13 @@ class Paths:
         meta = run["versions"].get(key, {})
         step = dict(step_id=key, kind=kind, started_at=now(), attempt=attempt, elapsed_ms=0, failures=errors,
                     nondeterministic=kind == "reason", status="running", params_hash=None, summary="", error=None)
+        if kind == "python":
+            step.update(code_sha256=node.get("code_sha256") or python_code_sha256(node["code"]),
+                        failure_class=None)
         if meta:
             step.update(tool=meta["name"], version=meta["version"], sha256=meta["sha256"])
+            if meta.get("action"):
+                step["action"] = meta["action"]
         run["steps"].append(step)
         if kind == "approval":
             step.update(message=node["message"], status="approval")
@@ -373,8 +396,11 @@ class Paths:
         node = plan.nodes[key]
         raw = encode(bounded(value))
         step.update(status="done", elapsed_ms=max(0, now()-step["started_at"]), output=value,
-                    output_hash=digest(value),
+                    output_hash=digest(value), output_sha256=digest(value),
+                    input_sha256=step.get("input_sha256") or step.get("params_hash"),
                     summary=raw[:180] + ("…" if len(raw) > 180 else ""))
+        if node["kind"] == "python":
+            step.update(code_sha256=step.get("code_sha256") or node.get("code_sha256") or python_code_sha256(node["code"]))
         if node["kind"] == "output":
             run.update(status="done", result=value)
         else:
@@ -384,7 +410,30 @@ class Paths:
     def run_node(self, run, node, params, plugin):
         kind = node["kind"]
         if kind == "condition":
-            return compare(node["op"], params, node["value"]), {}
+            try:
+                return compare(node["op"], params, node["value"]), {}
+            except (ApiError, KeyError, TypeError, ValueError):
+                return False, {}
+        if kind == "python":
+            try:
+                validate(params, node["input_schema"], "Python 节点输入")
+            except ApiError as exc:
+                raise ApiError(f"Python 节点输入 schema 校验失败：{exc}") from exc
+            runtime_input = {
+                "input": params,
+                "trigger": {"input": run.get("input", {})},
+                "run": {"run_id": run["id"], "step_id": node["id"], "attempt": run["steps"][-1].get("attempt", 1),
+                        "contract_hash": digest(run["_path"])},
+                "config": {},
+            }
+            result = plugin_runtime.sandbox_python_node(
+                node, runtime_input, node.get("timeout_ms", 30000), node.get("code_sha256", ""))
+            bounded(result)
+            try:
+                validate(result, node["output_schema"], "Python 节点输出")
+            except ApiError as exc:
+                raise ApiError(f"Python 节点输出 schema 校验失败：{exc}") from exc
+            return result, {}
         if kind == "reason":
             model = run["model"]
             messages = [
@@ -428,8 +477,17 @@ class Paths:
                 require(row, "当前 Bot 空间没有该文件", 404)
                 return row[0]
 
+        def web_call(fn, args):
+            tool = {"search": "web_search", "fetch": "web_fetch"}.get(fn)
+            require(tool, "未知网页能力", 400)
+            return web_search.call(tool, args, secret=web_search.gateway_key(self.ws.models))
+
         meta = run["versions"][node["id"]]
-        return plugin_runtime.execute(meta, plugin, params, node.get("timeout_ms", meta["timeout_ms"]), read_file, guard)
+        if any(permission.startswith("web:") for permission in meta.get("permissions", [])):
+            return plugin_runtime.execute(
+                meta, plugin, params, node.get("timeout_ms", meta["timeout_ms"]), read_file, guard, web_call=web_call)
+        return plugin_runtime.execute(
+            meta, plugin, params, node.get("timeout_ms", meta["timeout_ms"]), read_file, guard)
 
     def drive(self, key, token):
         try:
@@ -445,6 +503,8 @@ class Paths:
                         plugin = self.guard(db, run, node)
                         params = self.arguments(run, node)
                         step["params_hash"] = digest(params)
+                        if node["kind"] == "python":
+                            step["input_sha256"] = step["params_hash"]
                         if plugin:
                             validate(params, plugin["input"])
                     except ApiError as exc:
@@ -463,6 +523,19 @@ class Paths:
                     self.guard(db, run, node)
                     meta = run["versions"].get(node["id"])
                     if error:
+                        if node["kind"] == "python":
+                            current = run["steps"][-1]
+                            current["code_sha256"] = node.get("code_sha256") or python_code_sha256(node["code"])
+                            if "输入 schema" in error:
+                                current["failure_class"] = "invalid_input"
+                            elif "输出 schema" in error:
+                                current["failure_class"] = "contract_violation"
+                            elif "超时" in error:
+                                current["failure_class"] = "timeout"
+                            elif "隔离 Python" in error:
+                                current["failure_class"] = "internal"
+                            else:
+                                current["failure_class"] = "internal"
                         stop(run, error)
                         if retries < retry.get("max", 0):
                             run["status"] = "running"

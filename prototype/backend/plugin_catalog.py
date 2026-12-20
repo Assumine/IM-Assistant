@@ -12,7 +12,7 @@ from time import monotonic
 from api_fields import ApiError, boolean, find
 from plugin_spec import NAME, VERSION, check_plugin, encode, integer, match, require
 
-HOST = "1.0.0"
+HOST = "1.1.0"
 BUNDLED = Path(__file__).resolve().parent / "plugin_repo"
 LIMIT = 512 * 1024
 
@@ -36,12 +36,14 @@ def numeric(v):
 
 
 def permission(value):
-    match(value, r"(?:http:[a-z0-9.-]+|file:(?:read|write):[\w/-]+)", "权限")
+    match(value, r"(?:http:[a-z0-9.-]+|file:(?:read|write):[\w/-]+|web:(?:search|fetch))", "权限")
     if value.startswith("http:"):
         require(all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", k)
                     for k in value[5:].split(".")), "域名白名单无效")
-    else:
+    elif value.startswith("file:"):
         require(all(value.split(":")[2].split("/")), "文件权限范围无效")
+    else:
+        require(value in ("web:search", "web:fetch"), "网页权限无效")
 
 
 def parse(raw):
@@ -85,6 +87,8 @@ def manifest(raw):
         require(isinstance(p.get("latest"), str) and p["latest"] in versions, "缺少 latest 版本")
         result[name] = dict(name=name, description=str(p.get("description", ""))[:500], latest=p["latest"],
                             kind=versions[p["latest"]]["kind"], versions=versions)
+        if "superseded_by" in p:
+            result[name]["superseded_by"] = match(p["superseded_by"], NAME, "替代插件")
     return result
 
 
@@ -284,7 +288,7 @@ class Catalog:
             self.save(db, dict(bot_id=bot, name=name, version=ver, enabled=True, permissions=meta["permissions"],
                                previous=previous, trial=bool(previous), warning=None))
 
-    def resolve(self, db, bot, name, ver):
+    def enabled_package(self, db, bot, name, ver):
         g = self.grant(db, bot, name)
         require(g and g["enabled"], f"当前 Bot 未启用 {name}", 403)
         require(not ver or g["version"] == ver, f"{name} 启用版本与指定版本不一致", 409)
@@ -292,6 +296,15 @@ class Catalog:
         require(g["permissions"] == meta["permissions"], "权限不匹配，请重新授权", 403)
         current = self.index.get(name, {}).get("versions", {}).get(g["version"], {})
         return {**meta, "deprecated": current.get("deprecated", meta["deprecated"])}, plugin
+
+    def resolve(self, db, bot, name, ver, action=""):
+        meta, plugin = self.enabled_package(db, bot, name, ver)
+        if "actions" in plugin:
+            require(action in plugin["actions"], f"请选择 {name} 的有效动作", 409)
+            definition = plugin["actions"][action]
+            return {**meta, "action": action, "permissions": definition["permissions"]}, definition
+        require(not action, f"{name} 没有独立动作", 409)
+        return meta, plugin
 
     def settle(self, db, bot, meta, ok):
         g = self.grant(db, bot, meta["name"])
@@ -325,10 +338,15 @@ class Catalog:
                 m = versions.get(ver, m)
                 try:
                     _, p = self.package(db, name, ver)
-                    versions[ver] = {**m, "installed": True, "input": p["input"], "output": p["output"]}
+                    definitions = ({"actions": {key: {field: action[field] for field in
+                                    ("input", "output", "permissions")} for key, action in p["actions"].items()}}
+                                   if "actions" in p else {"input": p["input"], "output": p["output"]})
+                    versions[ver] = {**m, "installed": True, **definitions}
                 except ApiError as e:
                     warnings.append(f"{name}@{ver}：{e}")
                     versions[ver] = {**m, "installed": True, "compatible": False}
+        items = {name: item for name, item in items.items() if not item.get("superseded_by")
+                 or any(v.get("installed") for v in item["versions"].values())}
         for item in items.values():
             item["versions"] = [{"installed": False, "compatible": compatible(m), **m}
                                 for m in item["versions"].values()]

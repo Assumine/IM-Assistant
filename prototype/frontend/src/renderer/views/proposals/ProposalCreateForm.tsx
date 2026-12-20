@@ -73,7 +73,7 @@ export function ProposalCreateForm({ groupName, members, busy, onCreate }: {
       <div className="proposal-card proposal-create-intro">
         <div className="proposal-card-title">为本群创建方案</div>
         <p className="proposal-copy proposal-copy-muted">
-          同一群聊同时只能有一个未完成方案。主写 Bot 负责起草，正式成员参与评阅、讨论、表态与投票。
+          方案会保存在本群方案列表中，可随时新建并切换查看。主写 Bot 负责起草，正式成员参与评阅、讨论、表态与投票。
         </p>
       </div>
 

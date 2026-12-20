@@ -4,6 +4,7 @@ import re
 from uuid import uuid4
 
 from api_fields import ApiError, now, text_field
+from group_evidence import pointer
 
 KINDS = {"goal", "constraint", "decision"}
 RECALL = re.compile(r"按(?:我们)?之前(?:说过的|说的|提到的|约定的)?|之前(?:提到|说过|讲过)|上次|此前|前面(?:提到|说过)|以前|as discussed|previously", re.I)
@@ -89,7 +90,8 @@ def search_terms(text):
     return list(dict.fromkeys(term for term in terms if term not in COMMON))[:24]
 
 
-def recall(db, group_id, query, after, before, exclude):
+def recall(db, group_id, query, after, before, exclude, *, include_confirmed=False, excerpt_size=800,
+           with_source=False):
     terms = search_terms(query)
     if not terms:
         return []
@@ -97,12 +99,14 @@ def recall(db, group_id, query, after, before, exclude):
     points = " + ".join("CASE WHEN instr(body, ?) > 0 THEN 1 ELSE 0 END" for _ in terms)
     skip = sorted(set(exclude))
     exclusion = f"AND id NOT IN ({','.join('?' for _ in skip)})" if skip else ""
+    confirmed_filter = "" if include_confirmed else """AND NOT EXISTS (
+        SELECT 1 FROM group_context_items c
+        WHERE c.group_id=messages.conversation_id AND c.source_message_id=messages.id)"""
     rows = db.execute(f"""WITH eligible AS (
         SELECT id, role, sequence, payload, lower(json_extract(payload, '$.text')) AS body
         FROM messages WHERE conversation_id=? AND sequence>? AND sequence<?
         AND role IN ('user','bot') {exclusion}
-        AND NOT EXISTS (SELECT 1 FROM group_context_items c
-                        WHERE c.group_id=messages.conversation_id AND c.source_message_id=messages.id)
+        {confirmed_filter}
     ), ranked AS (SELECT *, {points} AS score FROM eligible)
     SELECT sequence, payload FROM ranked WHERE score>=?
     ORDER BY score DESC, role='user' DESC, sequence DESC LIMIT 3""",
@@ -112,19 +116,21 @@ def recall(db, group_id, query, after, before, exclude):
         message = json.loads(raw)
         text = message["text"]
         # Use original character offsets for the excerpt, even if Unicode lowercasing expands characters.
-        if len(text) > 800:
+        if len(text) > excerpt_size:
             positions = [match.start() for match in re.finditer("|".join(map(re.escape, terms)), text, flags=re.I)]
             left = start = best = 0
             for right, position in enumerate(positions):
-                while position - positions[left] > 600:
+                while position - positions[left] > excerpt_size * 3 // 4:
                     left += 1
                 if right - left + 1 > best:
-                    start, best = max(0, positions[left] - 110), right - left + 1
+                    start, best = max(0, positions[left] - min(110, excerpt_size // 4)), right - left + 1
         else:
             start = 0
-        excerpt = text[start:start + 800]
+        excerpt = text[start:start + excerpt_size]
         result.append({"message_id": message["id"], "role": message["role"], "bot_id": message.get("bot_id"),
                        "sequence": sequence, "text": excerpt, "start": start, "partial": len(excerpt) != len(text)})
+        if with_source:
+            result[-1]["source"] = pointer(message["id"], text, start, start + len(excerpt))
     return result
 
 

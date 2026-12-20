@@ -97,7 +97,71 @@ def sandbox_code(plugin, params, timeout):
             raise ApiError("脚本执行超时", 408) from exc
 
 
-def execute(meta, plugin, params, timeout_ms, read_file, guard):
+def sandbox_python_node(node, runtime_input, timeout_ms, code_sha256):
+    """Run a deterministic Python path node in the pinned, networkless image."""
+    image = docker_image("py")
+    if not image:
+        raise ApiError("未配置隔离 Python 运行时", 409)
+    name = "im-path-python-" + uuid4().hex
+    timeout = min(timeout_ms, node.get("timeout_ms", 30000)) / 1000
+    memory = int(node.get("memory_limit", 256))
+    # The image and Docker flags enforce no network, no writable filesystem, and hard resource limits.
+    allowed = list(dict.fromkeys(node.get("imports_allow", [])))
+    bootstrap = (
+        "import builtins,json,sys\n"
+        f"ALLOWED = set({allowed!r})\n"
+        "_real_import = builtins.__import__\n"
+        "def _guarded_import(name, *args, **kwargs):\n"
+        "    root = name.split('.')[0]\n"
+        "    if root not in ALLOWED and root != 'builtins':\n"
+        "        raise ImportError('import not allowed: ' + name)\n"
+        "    return _real_import(name, *args, **kwargs)\n"
+        "builtins.__import__ = _guarded_import\n"
+        "payload = json.loads(sys.stdin.read())\n"
+        "input = payload.get('input', {})\n"
+        "trigger = payload.get('trigger', {})\n"
+        "run = payload.get('run', {})\n"
+        "config = payload.get('config', {})\n"
+        "exec(compile(sys.argv[1], '<python-node>', 'exec'), {'__builtins__': builtins, '__name__': '__main__'})\n"
+    )
+    command = ["docker", "run", "--rm", "--pull=never", "--name", name, "--network=none",
+               "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--user=65534:65534",
+               "--pids-limit=32", f"--memory={memory}m", "--cpus=0.5", "--log-driver=none",
+               "-e", "PYTHONHASHSEED=0", "-e", "PYTHONDONTWRITEBYTECODE=1", "-i",
+               "--entrypoint=/usr/bin/timeout", image, "-s", "KILL", f"{timeout:.3f}s",
+               "python3", "-I", "-B", "-c", bootstrap, node["code"]]
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    output = []
+
+    def communicate():
+        try:
+            with process.stdin as stream:
+                stream.write(encode(runtime_input).encode())
+            output.append(process.stdout.read(MAX_DATA + 1))
+        except OSError:
+            return
+
+    with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                          creationflags=flags) as process:
+        worker = Thread(target=communicate, daemon=True)
+        worker.start()
+        try:
+            process.wait(timeout=timeout)
+            worker.join(timeout=1)
+            require(process.returncode == 0 and output and len(output[0]) <= MAX_DATA, "Python 节点执行失败或输出过大")
+            result = json.loads(output[0])
+            require(isinstance(result, dict), "Python 节点输出必须是对象")
+            return result
+        except subprocess.TimeoutExpired as exc:
+            process.kill()
+            try:
+                subprocess.run(["docker", "rm", "-f", name], capture_output=True, timeout=5, creationflags=flags)
+            except (OSError, subprocess.SubprocessError):
+                pass
+            raise ApiError("Python 节点执行超时") from exc
+
+
+def execute(meta, plugin, params, timeout_ms, read_file, guard, web_call=None):
     deadline = monotonic() + min(timeout_ms, meta["timeout_ms"]) / 1000
     writes = {}
     perms = meta["permissions"]
@@ -139,6 +203,12 @@ def execute(meta, plugin, params, timeout_ms, read_file, guard):
             return True
         if op == "http":
             fields(args, {"url"}, ["url"])
+        if op == "web":
+            field = "query" if fn == "search" else "url"
+            require(fn in ("search", "fetch") and f"web:{fn}" in perms, "插件缺少网页能力权限", 403)
+            fields(args, {field}, [field])
+            require(callable(web_call), "当前环境未配置网页能力", 503)
+            return web_call(fn, args)
         return isolated(op, fn, args, perms, remaining())
 
     validate(bounded(params), plugin["input"])

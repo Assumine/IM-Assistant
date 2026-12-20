@@ -10,6 +10,7 @@ from voting import FixedOptionBallot, utc
 
 ROUTES = (
     ("GET", r"/api/groups/([\w-]+)/proposal", "for_group"),
+    ("GET", r"/api/groups/([\w-]+)/proposals", "list_for_group"),
     ("POST", r"/api/groups/([\w-]+)/proposal", "create"),
     ("GET", r"/api/proposals/([a-f0-9]{32})", "get"),
     ("POST", r"/api/proposals/([a-f0-9]{32})/actions", "action"),
@@ -79,6 +80,10 @@ class Proposal:
     @property
     def phase(self):
         return self.d["phase"]
+
+    @property
+    def paused(self):
+        return bool(self.d.get("paused", False))
 
     @property
     def voters(self):
@@ -593,6 +598,8 @@ class Proposal:
         self.audit("turn_timeout", issue_id=self.d["active_issue_id"], member_id=turn["actor_id"], stage=turn["stage"])
 
     def expire(self, clock):
+        if self.paused:
+            return
         self.expire_turn(clock)
         deadline = self.d["deadline"]
         if deadline is not None and deadline <= clock:
@@ -620,6 +627,33 @@ class Proposal:
         self.audit("publish", paragraphs=deepcopy(self.d["paragraphs"]),
                    pending=[row["id"] for row in self.d["issues"] if row["status"] in PENDING])
 
+    def pause(self, clock):
+        require(not self.paused, "方案已经暂停", 409)
+        require(self.phase != "published", "已发布的方案无需暂停", 409)
+        self.d["paused"] = True
+        self.d["paused_at"] = clock
+        # Running jobs are invalidated; their late responses are rejected by checked_job.
+        for slot, row in list(self.d["activity"].items()):
+            if row.get("state") == "running":
+                del self.d["activity"][slot]
+        if self.d.get("active_issue_id"):
+            issue = entry(self.d["issues"], self.d["active_issue_id"], "议题")
+            issue.pop("turn", None)
+        self.audit("pause", phase=self.phase)
+
+    def resume(self, clock):
+        require(self.paused, "方案没有暂停", 409)
+        paused_at = self.d.get("paused_at")
+        elapsed = max(0.0, clock - float(paused_at)) if isinstance(paused_at, (int, float)) else 0.0
+        if self.d.get("deadline") is not None:
+            self.d["deadline"] += elapsed
+        for vote in self.d["votes"]:
+            if vote["status"] == "open":
+                vote["deadline"] += elapsed
+        self.d["paused"] = False
+        self.d["paused_at"] = None
+        self.audit("resume", phase=self.phase, paused_seconds=round(elapsed, 3))
+
     def reopen(self, payload, clock):
         require(self.phase in {"frozen", "published"} and not any(row["status"] == "open" for row in self.d["votes"]),
                 "请在没有进行中投票的收口阶段重开", 409)
@@ -639,6 +673,8 @@ class Proposal:
         name = payload.get("action")
         require(isinstance(name, str), "缺少方案动作")
         require(actor == OWNER or actor in self.d["member_ids"], "当前 Bot 未参加这个方案", 403)
+        if self.paused and name not in {"pause", "resume"}:
+            require(False, "方案已暂停，请先继续方案", 409)
         if name == "paragraph":
             require(actor in {OWNER, self.d["writer_id"]}, "只有主写人可编辑正文", 403)
             return self.paragraph(payload.get("text"), actor)
@@ -698,6 +734,10 @@ class Proposal:
                 self.audit(name, actor, issue_id=issue["id"], blocking=issue["blocking"])
             elif name == "publish":
                 self.publish(clock)
+            elif name == "pause":
+                self.pause(clock)
+            elif name == "resume":
+                self.resume(clock)
             elif name == "reopen":
                 self.reopen(payload, clock)
             elif name == "change_writer":
@@ -709,6 +749,8 @@ class Proposal:
                 raise ApiError("未知方案操作", 404)
 
     def due(self):
+        if self.paused:
+            return None
         deadlines = [self.d["deadline"]] if self.d["deadline"] is not None else []
         turn = self.active_turn()
         if turn and not turn.get("expired"):
@@ -720,6 +762,8 @@ class Proposal:
         result = deepcopy(self.d)
         result.pop("queue", None)
         result["auto_advance"] = self.automatic
+        result["paused"] = self.paused
+        result["paused_at"] = utc(result.get("paused_at"))
         result["deadline"] = utc(result["deadline"])
         for issue in result["issues"]:
             if (turn := issue.get("turn")):

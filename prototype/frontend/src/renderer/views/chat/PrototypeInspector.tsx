@@ -144,7 +144,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
     setConfirmClear(false)
     await run('clear-memory', async () => {
       await hostCall('clearBotMemory', { botId: localBot.id, confirmed: true })
-      setNotice('Bot 记忆与聊天历史已清除')
+      setNotice('已清除 Bot 自身记忆和私聊内容；群聊历史、权限、共享消息和 Threads 均保留。旧群聊不会自动装入短时上下文，Bot 仍可主动回查。')
     })
   }
 
@@ -248,7 +248,7 @@ export function PrototypeInspector({ bot }: { bot: Bot }) {
       <Dialog
         open={confirmClear}
         title="确认清除这个 Bot 的记忆？"
-        message="此操作无法撤销。清除后，Bot 将无法再读取此前的内部上下文，私聊历史和 Threads 也会从界面中移除。"
+        message="此操作无法撤销。只清除这个 Bot 自身的记忆和私聊内容；群聊历史、权限、共享消息和 Threads 均保留。旧群聊不会自动装入短时上下文，但 Bot 仍可主动回查。"
         cancel="取消"
         actions={[{ title: '确认清除', destructive: true, action: () => void clearMemory() }]}
         onClose={() => setConfirmClear(false)}

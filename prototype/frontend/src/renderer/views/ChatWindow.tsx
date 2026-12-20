@@ -50,6 +50,7 @@ import { useFindBar } from './use-conversation-find'
 import { SearchPalette } from './SearchPalette'
 import type { WorkflowFocus } from './workflows/WorkflowsView'
 import { WorkflowHubView } from './workflows/WorkflowHubView'
+import { PluginCenterView } from './workflows/PluginCenterView'
 import { WorkflowList, type WorkflowPlace } from './workflows/WorkflowList'
 import { computerSymbol } from './ComputerBadge'
 import { canOpenWorkflows } from './workflows/pins'
@@ -478,6 +479,8 @@ function ChatSplitView() {
   const newWorkflowItems = (): MenuItem[] => workflowHomes.map((s) => ({ title: s.hostName, verbatim: true, icon: computerSymbol(s.computer.device), action: () => newWorkflow(s.computer.id) }))
   const extensionsStore = (extensionsOf ? app.store(extensionsOf) : null) ?? selectedStore ?? app.local ?? onlineStores[0] ?? null
   const extensionsChoice = computerChoice(onlineStores, extensionsStore?.computer.id, setExtensionsOf)
+  // Plugins belong to the app's local host, not whichever computer is showing workflows.
+  const pluginsStore = app.local
 
   // One plain list. The lead stays in sight: no hide.
   const botActions = (bot: Bot, store: BotStore): MenuItem[] => [
@@ -733,9 +736,19 @@ function ChatSplitView() {
           </div>
         </main>
       ) : listed ? null : (
-        <main className="app-page">
+        <main className={`app-page${page === 'plugins' ? ' plugin-page' : ''}`}>
           <div className="app-page-drag drag" />
-          {page !== 'extensions' ? (
+          {page === 'plugins' ? (
+            pluginsStore ? (
+              <StoreContext.Provider value={pluginsStore}>
+                <PluginCenterView key={pluginsStore.computer.id} />
+              </StoreContext.Provider>
+            ) : (
+              <div className="empty-detail">
+                <Text as="div" tone="secondary">{tr(`Waiting for a computer`)}</Text>
+              </div>
+            )
+          ) : page !== 'extensions' ? (
             <SettingsView page={settingsPages[page] ?? settingsPage} setPage={setSettingsPage} />
           ) : extensionsStore ? (
             <StoreContext.Provider value={extensionsStore}>

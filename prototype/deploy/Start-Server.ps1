@@ -23,13 +23,34 @@ $python = if ($production.pythonPath -and (Test-Path -LiteralPath ([string]$prod
 else {
     (Get-Command python.exe -ErrorAction Stop).Source
 }
+$backendRoot = Join-Path $prototypeRoot 'backend'
+$frontendRoot = Join-Path $prototypeRoot 'frontend/dist'
+if ($production.backendRelease) {
+    $release = [string]$production.backendRelease
+    if ($release -notmatch '^[a-zA-Z0-9_-]+$') { throw '后端发布目录名无效' }
+    $releaseRoot = Join-Path $dataRoot "releases/$release"
+    $backendRoot = Join-Path $releaseRoot 'backend'
+    $releaseFrontend = Join-Path $releaseRoot 'frontend'
+    if (Test-Path -LiteralPath (Join-Path $releaseFrontend 'index.html') -PathType Leaf) {
+        $frontendRoot = $releaseFrontend
+    }
+}
+if ($production.webSearchCredentialModel) {
+    $env:IM_WEB_SEARCH_MODEL_ID = [string]$production.webSearchCredentialModel
+}
+if ($production.webSearchPublicDns -eq $true) {
+    $env:IM_WEB_SEARCH_DOH = '1'
+}
+if ($production.webSearchDirectFetch -eq $true) {
+    $env:IM_WEB_SEARCH_DIRECT_FETCH = '1'
+}
 $arguments = @(
-    (Join-Path $prototypeRoot 'backend\server.py'),
+    (Join-Path $backendRoot 'server.py'),
     '--host', [string]$production.host,
     '--port', [string]$production.port,
     '--database', (Join-Path $prototypeRoot '.local\workspace.sqlite'),
     '--models', (Join-Path $prototypeRoot '.local\models.json'),
-    '--frontend', (Join-Path $prototypeRoot 'frontend\dist'),
+    '--frontend', $frontendRoot,
     '--auth-file', $authFile,
     '--no-browser'
 )

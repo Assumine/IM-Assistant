@@ -66,6 +66,7 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   const tr = useTr()
   const store = useStore()
   const bot = store.bots.get(botId) ?? null
+  const groupChat = !!bot && isGroup(bot)
   const [showTrace, setShowTrace] = useState(false)
   const [replyTo, setReplyTo] = useState<ReplyQuote | null>(null)
   const [rewinding, setRewinding] = useState<RewindTarget | null>(null)
@@ -98,7 +99,7 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
   const dock = useRef<HTMLDivElement>(null)
   const [detailsWidth, setDetailsWidth] = usePref(prefs.detailsPanelWidth)
   // Beside the conversation whenever both fit, the conversation narrowing to make room; otherwise it covers it.
-  const panel = useSidePanelWidth(root, CONVERSATION_MIN, detailsWidth)
+  const panel = useSidePanelWidth(root, CONVERSATION_MIN, showProposal && groupChat ? Math.max(detailsWidth, 680) : detailsWidth)
   // The chat window remounts this per conversation (`key`), so each one opened counts.
   useScreenViewed('chat')
 
@@ -182,8 +183,6 @@ export const ChatView = memo(function ChatView({ botId }: { botId: string }) {
     setReveal({ taskId })
   }, [covers])
   const member = editingMember ? store.bots.get(editingMember) : undefined
-  const groupChat = !!bot && isGroup(bot)
-
   const details = (
     <DetailsPanel
       key={routineRequest}

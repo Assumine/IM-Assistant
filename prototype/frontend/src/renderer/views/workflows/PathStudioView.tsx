@@ -7,13 +7,14 @@ import { useStore } from '../../store/context'
 import { deletePath, fetchPaths, preflightPath, savePath, startPathRun, type PathDefinition, type PathDraft, type PathPreflight, type PathRun, type PathRunSummary, type PathStep, type PathStepKind, type PathsSnapshot } from './path-api'
 import { PathRunPanel } from './PathRunPanel'
 import { STEP_META, checkPathDraft, emptyStep } from './path-validation'
+import { fetchPluginCatalog, type PluginCatalog } from './plugin-api'
 import './workflow-extensions.css'
 
 interface RuntimeBot { id: string; name: string; kind?: string; group_id?: string | null }
 interface RuntimeState { bots: RuntimeBot[] }
 
 const KINDS = Object.keys(STEP_META) as PathStepKind[]
-const NEW_INPUT = '{\n  "ballots": [\n    { "option": "A" },\n    { "option": "B" }\n  ]\n}'
+const NEW_INPUT = '{}'
 const textOf = (error: unknown) => error instanceof Error ? error.message : String(error)
 const formatJson = (value: unknown) => JSON.stringify(value ?? null, null, 2)
 const timeOf = (stamp: number) => new Date(stamp).toLocaleString()
@@ -25,27 +26,6 @@ function freshPath(bot: string): PathDraft {
   const trigger = emptyStep('trigger', [])
   const output: PathStep = { id: 's2', kind: 'output', from: '$trigger.input' }
   return { title: '新路径', bind_bot: bot, steps: [{ ...trigger, next: output.id }, output] }
-}
-
-function votingExample(bot: string): PathDraft {
-  return {
-    title: '按选项计票，空票时等待确认',
-    bind_bot: bot,
-    steps: [
-      {
-        id: 'start', kind: 'trigger',
-        input_schema: {
-          type: 'object', required: ['ballots'],
-          properties: { ballots: { type: 'array', items: { type: 'object', required: ['option'], properties: { option: { type: 'string' } } } } },
-        },
-      },
-      { id: 'has_votes', kind: 'condition', on: '$trigger.input.ballots', op: 'empty', value: false, yes: 'count', no: 'confirm_empty' },
-      { id: 'count', kind: 'tool', tool: 'vote-tally@1.3.0', params: { ballots: '$trigger.input.ballots' }, timeout_ms: 5000, retry: { max: 2, backoff: 'exp' }, on_error: 'abort', next: 'rank' },
-      { id: 'rank', kind: 'output', from: '$count.out.ranked' },
-      { id: 'confirm_empty', kind: 'approval', message: '本次没有选票，要返回空列表吗？' },
-      { id: 'empty', kind: 'output', from: '$trigger.input.ballots' },
-    ],
-  }
 }
 
 function pathDraft(path: PathDefinition): PathDraft {
@@ -64,6 +44,7 @@ export function PathStudioView() {
   const store = useStore()
   const [snapshot, setSnapshot] = useState<PathsSnapshot | null>(null)
   const [bots, setBots] = useState<RuntimeBot[]>([])
+  const [catalog, setCatalog] = useState<PluginCatalog | null>(null)
   const [draft, setDraft] = useState<PathDraft | null>(null)
   const [dirty, setDirty] = useState(false)
   const [mode, setMode] = useState<'form' | 'json' | 'run'>('form')
@@ -82,13 +63,15 @@ export function PathStudioView() {
     void (async () => {
       try {
         const client = await store.ready()
-        const [next, state] = await Promise.all([
+        const [next, state, pluginCatalog] = await Promise.all([
           fetchPaths(client),
           client.call<RuntimeState>('prototypeState'),
+          fetchPluginCatalog(client),
         ])
         if (!current) return
         setSnapshot(next)
         setBots(state.bots)
+        setCatalog(pluginCatalog)
         const first = next.paths[0]
         setDraft(first ? pathDraft(first) : freshPath(state.bots[0]?.id ?? ''))
         setJsonText(first ? formatJson(pathDraft(first)) : formatJson(freshPath(state.bots[0]?.id ?? '')))
@@ -129,15 +112,6 @@ export function PathStudioView() {
     setSelectedRun(null)
     setMode('form')
     setNotice('已新建草稿；即使尚未部署插件也可以先保存结构。')
-    setError(null)
-  }
-
-  function createVotingExample() {
-    const bot = draft?.bind_bot || bots[0]?.id || ''
-    replaceDraft(votingExample(bot), true)
-    setSelectedRun(null)
-    setMode('form')
-    setNotice('计票示例已填入，并绑定当前 Bot；插件编号已预设为 vote-tally@1.3.0。')
     setError(null)
   }
 
@@ -290,7 +264,6 @@ export function PathStudioView() {
       <aside className="path-list-pane">
         <HStack gap={8} className="workflow-extension-heading path-list-heading">
           <VStack gap={1} grow><Text size="title3" weight="semibold">路径</Text><Text size="caption" tone="secondary">单 Bot、可审计、可重试</Text></VStack>
-          <Button kind="secondary" className="path-example-create" onClick={createVotingExample}>计票示例</Button>
           <IconButton title="新建路径" icon="plus" onClick={create} />
         </HStack>
         <div className="path-list-scroll">
@@ -340,7 +313,7 @@ export function PathStudioView() {
             {errors.length ? <details className="path-errors" open={errors.length < 5}><summary>{errors.length} 项提交前检查</summary>{errors.map((item) => <Text key={item} size="caption" tone="attention">{item}</Text>)}</details> : null}
 
             {mode === 'form' ? (
-              <PathForm draft={draft} bots={bots} onChange={change} />
+              <PathForm draft={draft} bots={bots} catalog={catalog} onChange={change} />
             ) : mode === 'json' ? (
               <CardSection title="路径 JSON" footer="保存或切换回表单时会校验结构。">
                 <textarea className="path-json-editor" value={jsonText} spellCheck={false} onChange={(event) => { setJsonText(event.target.value); setDirty(true); setNotice(null); setPreflight(null) }} />
@@ -360,7 +333,7 @@ export function PathStudioView() {
   )
 }
 
-function PathForm({ draft, bots, onChange }: { draft: PathDraft; bots: RuntimeBot[]; onChange: (path: PathDraft) => void }) {
+function PathForm({ draft, bots, catalog, onChange }: { draft: PathDraft; bots: RuntimeBot[]; catalog: PluginCatalog | null; onChange: (path: PathDraft) => void }) {
   const [addKind, setAddKind] = useState<PathStepKind>('tool')
   const patch = (fields: Partial<PathDraft>) => onChange({ ...draft, ...fields })
   const patchStep = (index: number, step: PathStep) => patch({ steps: draft.steps.map((item, at) => at === index ? step : item) })
@@ -411,7 +384,7 @@ function PathForm({ draft, bots, onChange }: { draft: PathDraft; bots: RuntimeBo
 
       <div className="path-step-list">
         {draft.steps.map((step, index) => (
-          <StepEditor key={`${step.id}:${index}`} step={step} index={index} steps={draft.steps}
+          <StepEditor key={`${step.id}:${index}`} step={step} index={index} steps={draft.steps} catalog={catalog} bindBot={draft.bind_bot}
             onChange={(next) => patchStep(index, next)} onMove={(by) => move(index, by)} onDelete={() => remove(index)} />
         ))}
       </div>
@@ -419,32 +392,43 @@ function PathForm({ draft, bots, onChange }: { draft: PathDraft; bots: RuntimeBo
   )
 }
 
-function StepEditor({ step, index, steps, onChange, onMove, onDelete }: {
+function StepEditor({ step, index, steps, catalog, bindBot, onChange, onMove, onDelete }: {
   step: PathStep
   index: number
   steps: PathStep[]
+  catalog: PluginCatalog | null
+  bindBot: string
   onChange: (step: PathStep) => void
   onMove: (by: -1 | 1) => void
   onDelete: () => void
 }) {
-  const [exampleError, setExampleError] = useState<string | null>(null)
   const set = (fields: Partial<PathStep>) => onChange({ ...step, ...fields })
   const targets = steps.filter((item) => item.id !== step.id)
+  const toolOptions = useMemo(() => {
+    if (!catalog) return [] as { ref: string; label: string }[]
+    const grants = new Map(catalog.grants.filter((grant) => grant.bot_id === bindBot && grant.enabled).map((grant) => [grant.name, grant]))
+    const options: { ref: string; label: string }[] = []
+    for (const plugin of catalog.plugins) {
+      const grant = grants.get(plugin.name)
+      if (!grant) continue
+      const version = plugin.versions.find((item) => item.version === grant.version && item.installed && item.compatible)
+      if (!version) continue
+      const definitions = Object.keys(version.actions ?? {})
+      if (definitions.length) {
+        for (const action of definitions) {
+          options.push({ ref: `${plugin.name}@${version.version}/${action}`, label: `${plugin.name}@${version.version}/${action}` })
+        }
+      } else {
+        options.push({ ref: `${plugin.name}@${version.version}`, label: `${plugin.name}@${version.version}` })
+      }
+    }
+    return options
+  }, [bindBot, catalog])
 
   function type(kind: PathStepKind) {
     const next = emptyStep(kind, steps.filter((item) => item.id !== step.id))
     const carryNext = kind !== 'condition' && kind !== 'output' ? step.next : undefined
     onChange({ ...next, id: step.id, ...(carryNext ? { next: carryNext } : {}) })
-  }
-
-  function sample() {
-    const parsed = parse(STEP_META[step.kind].example)
-    if (parsed.error || !parsed.value || typeof parsed.value !== 'object' || Array.isArray(parsed.value)) {
-      setExampleError(parsed.error ?? '示例必须是对象')
-      return
-    }
-    setExampleError(null)
-    onChange({ ...(parsed.value as PathStep), id: step.id })
   }
 
   return (
@@ -459,15 +443,20 @@ function StepEditor({ step, index, steps, onChange, onMove, onDelete }: {
         <IconButton title="删除节点" icon="trash" onClick={onDelete} />
       </div>
 
-      {exampleError ? <Text size="caption" tone="danger">{exampleError}</Text> : null}
       {step.kind === 'trigger' ? (
         <JsonField label="输入 Schema（可选）" value={step.input_schema} onChange={(input_schema) => set({ input_schema: input_schema as Record<string, unknown> })} />
       ) : null}
       {step.kind === 'tool' ? (
         <>
-          <label className="path-field"><span>插件</span><input className="path-input" placeholder="vote-tally@1.3.0" value={step.tool ?? ''} onChange={(event) => set({ tool: event.target.value })} /></label>
+          <label className="path-field"><span>插件动作</span>
+            <input className="path-input" list={`path-tool-options-${step.id}`} placeholder="选择已启用插件动作，或输入 name@version/action"
+              value={step.tool ?? ''} onChange={(event) => set({ tool: event.target.value })} />
+            <datalist id={`path-tool-options-${step.id}`}>
+              {toolOptions.map((item) => <option key={item.ref} value={item.ref}>{item.label}</option>)}
+            </datalist>
+          </label>
           <JsonField label="参数映射" value={step.params ?? {}} onChange={(params) => set({ params: params as Record<string, unknown> })} />
-          <label className="path-field"><span>输出名（可选）</span><input className="path-input" placeholder="ranked" value={step.out ?? ''} onChange={(event) => set({ out: event.target.value || undefined })} /></label>
+          <label className="path-field"><span>输出名（可选）</span><input className="path-input" placeholder="result" value={step.out ?? ''} onChange={(event) => set({ out: event.target.value || undefined })} /></label>
           <div className="path-field-row"><NumberField label="超时 ms" value={step.timeout_ms} onChange={(timeout_ms) => set({ timeout_ms })} /><NumberField label="重试次数" value={step.retry?.max} onChange={(max) => set({ retry: { max: max ?? 0, backoff: step.retry?.backoff ?? 'exp' } })} /><label className="path-field"><span>重试退避</span><select className="path-input" value={step.retry?.backoff ?? 'exp'} onChange={(event) => set({ retry: { max: step.retry?.max ?? 0, backoff: event.target.value as 'exp' | 'fixed' } })}><option value="exp">指数 exp</option><option value="fixed">固定 fixed</option></select></label></div>
         </>
       ) : null}
@@ -477,6 +466,17 @@ function StepEditor({ step, index, steps, onChange, onMove, onDelete }: {
           <JsonField label="推理输入" value={step.input ?? {}} onChange={(input) => set({ input: input as Record<string, unknown> })} />
           <JsonField label="输出 Schema" value={step.out_schema ?? { type: 'string' }} onChange={(out_schema) => set({ out_schema: out_schema as Record<string, unknown> })} />
           <NumberField label="超时 ms" value={step.timeout_ms} onChange={(timeout_ms) => set({ timeout_ms })} />
+        </>
+      ) : null}
+      {step.kind === 'python' ? (
+        <>
+          <JsonField label="输入映射" value={step.input ?? {}} onChange={(input) => set({ input: input as Record<string, unknown> })} />
+          <JsonField label="输入 Schema" value={step.input_schema ?? { type: 'object' }} onChange={(input_schema) => set({ input_schema: input_schema as Record<string, unknown> })} />
+          <JsonField label="输出 Schema" value={step.output_schema ?? { type: 'object' }} onChange={(output_schema) => set({ output_schema: output_schema as Record<string, unknown> })} />
+          <label className="path-field"><span>Python 源码</span><textarea className="path-input path-code-input" rows={6} value={step.code ?? ''} onChange={(event) => set({ code: event.target.value })} /></label>
+          <label className="path-field"><span>允许导入</span><input className="path-input" placeholder="json,re,statistics" value={(step.imports_allow ?? []).join(',')} onChange={(event) => set({ imports_allow: event.target.value.split(',').map((value) => value.trim()).filter(Boolean) })} /></label>
+          <div className="path-field-row"><NumberField label="超时 ms" value={step.timeout_ms} onChange={(timeout_ms) => set({ timeout_ms })} /><NumberField label="内存 MiB" value={step.memory_limit} onChange={(memory_limit) => set({ memory_limit })} /></div>
+          <div className="path-field-row"><label className="path-field"><span>网络</span><input className="path-input" value="禁用" disabled /></label><label className="path-field"><span>文件写入</span><input className="path-input" value="禁用" disabled /></label></div>
         </>
       ) : null}
       {step.kind === 'condition' ? (
@@ -490,7 +490,6 @@ function StepEditor({ step, index, steps, onChange, onMove, onDelete }: {
       {step.kind === 'output' ? <label className="path-field"><span>输出来源</span><input className="path-input" placeholder="$s3.out" value={step.from ?? ''} onChange={(event) => set({ from: event.target.value })} /></label> : null}
       {step.kind !== 'condition' && step.kind !== 'output' ? <TargetField label="下一步" value={step.next} options={targets} allowEmpty onChange={(next) => set({ next: next || undefined })} /> : null}
 
-      <details className="path-example"><summary>示例</summary><pre>{STEP_META[step.kind].example}</pre><Button kind="secondary" onClick={sample}>填入示例</Button></details>
     </article>
   )
 }
@@ -512,7 +511,7 @@ function RunSetup({ draft, input, preflight, busy, onInput, onPreflight, onRun }
       {preflight ? (
         <CardSection title="检查结果" accessory={<Pill outlined>{preflight.ok ? '通过' : '未通过'}</Pill>}>
           {preflight.warnings.length ? preflight.warnings.map((warning) => <Text key={warning} size="caption" tone="attention">{warning}</Text>) : <Text size="caption" tone="secondary">没有额外提示。</Text>}
-          {Object.entries(preflight.versions).map(([step, version]) => <HStack key={step} gap={6} wrap><Text size="caption">{step}</Text><Text size="caption" tone="secondary">{version.name}@{version.version} · {version.sha256.slice(0, 12)}</Text></HStack>)}
+          {Object.entries(preflight.versions).map(([step, version]) => <HStack key={step} gap={6} wrap><Text size="caption">{step}</Text><Text size="caption" tone="secondary">{version.name}@{version.version}{version.action ? `/${version.action}` : ''} · {version.sha256.slice(0, 12)}</Text></HStack>)}
         </CardSection>
       ) : null}
       <HStack gap={8} justify="flex-end">

@@ -322,3 +322,92 @@
   word-break: break-all;
   margin: 0 20px 12px;
 }
+
+/* Group summary settings: one global card inside General. */
+.group-summary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-width: 0;
+}
+.group-summary-row > .switch {
+  width: auto;
+  flex: none;
+}
+.group-summary-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex: 1;
+  min-width: 0;
+}
+.group-summary-select,
+.group-summary-number {
+  min-width: 0;
+  border: 1px solid var(--outline);
+  border-radius: var(--radius-s);
+  background: var(--background);
+  color: var(--text);
+  font: inherit;
+  padding: 7px 9px;
+}
+.group-summary-select {
+  width: min(240px, 48%);
+  flex: 0 1 240px;
+}
+.group-summary-number {
+  width: 86px;
+  flex: 0 0 86px;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.group-summary-message {
+  padding: 8px 10px;
+  border-radius: var(--radius-s);
+  font-size: var(--text-callout);
+}
+.group-summary-message.danger {
+  color: var(--danger);
+  background: rgba(224, 46, 42, 0.09);
+}
+.group-summary-message.success {
+  color: var(--added);
+  background: rgba(46, 125, 50, 0.09);
+}
+.group-summary-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+@media (max-width: 520px) {
+  .group-summary-row {
+    align-items: stretch;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .group-summary-row .switch {
+    align-self: flex-start;
+  }
+  .group-summary-select {
+    width: 100%;
+    flex: none;
+  }
+  .group-summary-number {
+    width: 100%;
+    flex: none;
+  }
+  .group-summary-actions {
+    justify-content: stretch;
+  }
+  .group-summary-actions .styled-button {
+    width: 100%;
+  }
+}
+
+.group-summary-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+}

@@ -51,22 +51,24 @@ export function ProposalOverview({ proposal, members, now, busy, runAction, askB
   const voters = proposalVoters(proposal)
   const threshold = voteThreshold(voters.length)
   const currentIndex = phaseIndex(proposal.phase)
-  const deadlineText = formatCountdown(proposal.deadline, now)
-  const activeTurnDeadline = active ? formatCountdown(issueTurnDeadline(active), now) : ''
+  const deadlineText = proposal.paused ? '' : formatCountdown(proposal.deadline, now)
+  const activeTurnDeadline = active && !proposal.paused ? formatCountdown(issueTurnDeadline(active), now) : ''
   const notableActivity = activityEntries(proposal).filter((job) => job.state !== 'complete')
   const constraintsLines = proposal.constraints.split('\n').map((line) => line.trim()).filter(Boolean)
-  const readingState = proposal.phase === 'reading'
+  const readingState = proposal.paused
+    ? '已暂停，倒计时冻结'
+    : proposal.phase === 'reading'
     ? `阅读窗口中${deadlineText ? `，剩余 ${deadlineText}` : '，已到期'}`
     : proposal.phase === 'draft'
       ? '起草完成后进入统一全文阅读'
       : '统一全文阅读阶段已完成'
-  const openVoteDeadlines = open.flatMap((vote) => {
+  const openVoteDeadlines = proposal.paused ? [] : open.flatMap((vote) => {
     const text = formatCountdown(vote.deadline, now)
     return text ? [`${vote.id.slice(0, 6)}：${text}`] : []
   })
   const gateAttention = pending.length > 0 || open.length > 0
   const gateTone = blocked.length ? 'blocked' : gateAttention ? 'attention' : 'clear'
-  const activityRunning = notableActivity.some((job) => job.state === 'running')
+  const activityRunning = !proposal.paused && notableActivity.some((job) => job.state === 'running')
   const activityFailed = notableActivity.some((job) => job.state === 'failed' || job.state === 'interrupted')
 
   return (
@@ -129,6 +131,7 @@ export function ProposalOverview({ proposal, members, now, busy, runAction, askB
           </div>
           <div className="proposal-fact-list">
             <div className="proposal-fact-row"><span>当前阶段</span><strong>{currentIndex + 1}/{PROPOSAL_PHASES.length} · {phaseLabel(proposal.phase)}</strong></div>
+            {proposal.paused ? <div className="proposal-fact-row"><span>方案状态</span><strong>已暂停 · 倒计时冻结</strong></div> : null}
             <div className="proposal-fact-row"><span>版本</span><strong>修订 r{proposal.revision} · 正文 b{proposal.body_revision}{proposal.frozen_body_revision !== null ? `（冻结 b${proposal.frozen_body_revision}）` : ''}</strong></div>
             <div className="proposal-fact-row"><span>完整阅读</span><strong>{readingState}</strong></div>
             <div className="proposal-fact-row"><span>阶段时限</span><strong>{formatStageLimit(proposal.phase_seconds)}</strong></div>

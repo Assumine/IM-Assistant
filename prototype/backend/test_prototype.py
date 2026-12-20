@@ -14,7 +14,8 @@ from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import group_chapters
-from models import ModelError, Models, validate_endpoint
+import group_evidence
+from models import ModelError, ModelTransientError, Models, validate_endpoint
 from server import LocalServer
 from state import ApiError, Workspace
 from voting import VotingSession
@@ -186,7 +187,7 @@ class PrototypeTests(unittest.TestCase):
         self.assertEqual(records[-1]["bot_id"], "reviewer")
         self.assertEqual(records[-2]["name"], "DeepSeek")
         self.assertEqual(json.loads(quote.split("\n", 1)[1])["bot_id"], "planner")
-        self.assertEqual(speaker, "[本轮回答者] " + identity)
+        self.assertEqual(speaker, "[本轮回答者] " + json.dumps(json.loads(identity), ensure_ascii=False, separators=(",", ":")))
         self.assertEqual(task, "[本轮用户消息]\n@MiniMax 设计一个方案")
 
     def test_group_context_replays_old_constraints_and_resolves_their_original_sources(self):
@@ -237,6 +238,46 @@ class PrototypeTests(unittest.TestCase):
         ids = {item["id"] for item in self.call("GET", url)["items"]}
         self.assertNotIn(initial["id"], ids)
 
+    def test_group_summary_settings_control_worker_and_recent_history(self):
+        url = "/api/settings/group-summary"
+        default = {"enabled": True, "model_id": None, "recent_rounds": 10, "batch_rounds": 10}
+        self.assertEqual(self.call("GET", url)["settings"], default)
+        for invalid in ({"enabled": 1}, {"model_id": "missing"}, {"recent_rounds": True},
+                        {"batch_rounds": 51}, {"unknown": 1}):
+            self.call("PATCH", url, invalid, expected=400)
+        self.assertEqual(self.call("GET", url)["settings"], default)
+        settings = {"enabled": False, "model_id": "live-model", "recent_rounds": 2, "batch_rounds": 3}
+        self.assertEqual(self.call("PATCH", url, settings)["settings"], settings)
+        room = self.call("POST", "/api/groups", {"name": "总结设置测试"})["id"]
+        self.call("POST", f"/api/groups/{room}/members", {"bot_id": "planner"})
+        with self.workspace.transaction(write=True) as db:
+            for turn in range(5):
+                self.workspace.append(db, room, "user", f"第{turn}轮")
+            self.assertIsNone(group_chapters.seal(db, room, event_key="vote:paused"))
+        sent = []
+        self.models.proposal_action = lambda bot, prompt, timeout: (
+            sent.append(bot["model_id"]) or '{"title":"测试摘要","summary":"已记录关键要求。"}')
+        self.assertFalse(self.workspace.chapters.process_one())
+        self.assertEqual(sent, [])
+        restarted = Workspace(self.database, self.models)
+        self.assertEqual(restarted.get_group_summary_settings()["settings"], settings)
+        self.assertTrue(self.call("PATCH", url, {"enabled": True})["settings"]["enabled"])
+        self.assertTrue(restarted.chapters.process_one())
+        self.assertFalse(restarted.chapters.process_one())
+        self.assertEqual(sent, ["live-model"])
+
+        def capture(bot, history, tools, execute, instructions_extra="", should_stop=None):
+            prior = [row["content"] for row in history[:-1] if row["origin"] == "user"]
+            self.assertEqual(prior, ["第3轮", "第4轮"])
+            return "收到"
+
+        self.models.respond_with_tools = capture
+        self.send(room, "继续", invoke_bots=True, bot_ids=["planner"])
+        self.call("PATCH", url, {"enabled": False})
+        with self.workspace.transaction() as db:
+            saved, = group_chapters.directory(db, room)
+            self.assertEqual(saved["summary"], "已记录关键要求。")
+
     def test_group_chapters_roll_automatically_keep_ten_rounds_and_summarize_once(self):
         self.workspace.update_bot("planner", {"model_id": "live-model"})
         with self.workspace.transaction(write=True) as db:
@@ -264,8 +305,8 @@ class PrototypeTests(unittest.TestCase):
             message, = Models.chat_messages(history)
             transcript = message["content"].split("\n\n", 1)[0]
             rows = json.loads(transcript.split("\n", 1)[1])
-            self.assertEqual(len(rows), 50)
-            self.assertEqual(rows[0]["text"], "第12轮请求")
+            self.assertLessEqual(len(rows), 50)
+            self.assertTrue(any(row.get("id", "").startswith("message:") for row in rows))
             self.assertTrue(rows[-1]["text"].endswith("甲" * 1450))
             self.assertIn("推进任务", message["content"])
             self.assertNotIn("推进任务", instructions_extra)
@@ -274,6 +315,139 @@ class PrototypeTests(unittest.TestCase):
 
         self.models.respond_with_tools = capture
         self.send("welcome", "按此前的执行与验收规则继续", invoke_bots=True, bot_ids=["planner"])
+
+    def test_late_reply_is_discoverable_through_archived_round_and_directory(self):
+        with self.workspace.transaction(write=True) as db:
+            question = self.workspace.append(db, "welcome", "user", "需要确认回滚线")
+            group_evidence.start(db, question["id"], ["planner"])
+            chapter = group_chapters.seal(db, "welcome")
+            cid = chapter["id"]
+            closed_before = chapter["end_sequence"] + 1
+            entry, = group_chapters.model_directory(db, "welcome", 0, closed_before, "")["chapters"]
+            self.assertEqual(entry["provisional_rounds"], 1)
+            self.assertEqual(entry["supplements"], [])
+            reply = self.workspace.append(db, "welcome", "bot", "决定采用回滚线甲", "planner", question["id"])
+            group_evidence.finish(db, question["id"])
+            before = reply["sequence"] + 1
+            entry, = group_chapters.model_directory(db, "welcome", 0, before, "")["chapters"]
+            self.assertEqual(entry["provisional_rounds"], 0)
+            self.assertEqual(entry["supplements"][0]["id"], "message:" + reply["id"])
+            view = group_chapters.read_for_model(db, "welcome", {"chapter_id": "round:" + question["id"]}, 0, before)
+            self.assertEqual(view["status"], "sealed")
+            self.assertEqual(view["replies"][0]["id"], "message:" + reply["id"])
+            self.assertEqual(entry["end_sequence"], chapter["end_sequence"])
+            self.assertEqual(group_chapters.model_directory(db, "welcome", 0, before, "虚构条目ZZZ",
+                             chapter_id=cid)["chapters"], [])
+
+    def test_evidence_utf8_offsets_and_source_invalidation(self):
+        with self.workspace.transaction(write=True) as db:
+            message = self.workspace.append(db, "welcome", "user", "😀原文。决定采用甲")
+            chapter = group_chapters.seal(db, "welcome")
+            before = chapter["end_sequence"] + 1
+            hit, = group_chapters.model_directory(db, "welcome", 0, before, "决定采用甲",
+                    start_sequence=message["sequence"], end_sequence=message["sequence"])["chapters"]
+            ref = hit["source"]
+            raw = message["text"].encode()
+            self.assertEqual(raw[ref["start_byte"]:ref["end_byte"]].decode(), hit["match_excerpt"])
+            self.assertEqual(group_evidence.source_status(db, "welcome", ref, 0, before), "valid")
+            index = group_chapters.read_for_model(db, "welcome", {"chapter_id": chapter["id"], "evidence_after": 0}, 0, before)
+            self.assertTrue(any(item["source"]["message_id"] == message["id"] for item in index["evidence"]))
+            db.execute("UPDATE group_chapters SET status='ready',summary='旧引文' WHERE id=?", (chapter["id"],))
+            db.execute("UPDATE messages SET payload=json_set(payload,'$.text','改过') WHERE id=?", (message["id"],))
+            self.assertEqual(group_evidence.source_status(db, "welcome", ref, 0, before), "changed")
+            entry, = group_chapters.directory(db, "welcome")
+            self.assertEqual(entry["summary"], "")
+            db.execute("DELETE FROM messages WHERE id=?", (message["id"],))
+            self.assertEqual(group_evidence.source_status(db, "welcome", ref, 0, before), "deleted")
+
+    def test_group_context_budget_keeps_current_and_points_to_oversized_history(self):
+        from models import GROUP_CONTEXT_LIMIT
+        record = {"origin": "bot", "speaker_id": "planner", "speaker": "方案助手",
+                  "phase": "历史", "message_id": "large", "content": "长" * 20000}
+        request = {"group_turn": {"bot_id": "reviewer"}, "chapter_mode": True, "context_budget": True,
+                   "content": "新的问题"}
+        message, = Models.chat_messages([record, request])
+        self.assertIn("message:large", message["content"])
+        self.assertTrue(message["content"].endswith("新的问题"))
+        self.assertLess(len(message["content"].encode()), GROUP_CONTEXT_LIMIT)
+        with self.assertRaisesRegex(ModelError, "当前消息|本轮消息"):
+            Models.chat_messages([{**request, "content": "长" * 20000}])
+
+    def test_chapter_retries_transient_summary_once_and_publishes_only_success(self):
+        self.workspace.update_bot("planner", {"model_id": "live-model"})
+        with self.workspace.transaction(write=True) as db:
+            group_chapters.seal(db, "welcome")
+        attempts = []
+
+        def summarize(*args):
+            attempts.append(args)
+            if len(attempts) == 1:
+                raise ModelTransientError("temporary")
+            return '{"title":"找到记录","summary":"确认条件。"}'
+
+        self.models.proposal_action = summarize
+        self.assertTrue(self.workspace.chapters.process_one())
+        self.assertFalse(self.workspace.chapters.process_one())
+        with self.workspace.transaction() as db:
+            self.assertEqual(db.execute("SELECT status,attempts,summary FROM group_chapters").fetchall(),
+                             [("ready", 2, "确认条件。")])
+        self.assertEqual(len(attempts), 2)
+
+    def test_failed_group_chapter_pages_and_message_continuations_preserve_originals(self):
+        with self.workspace.transaction(write=True) as db:
+            for n in range(12):
+                self.workspace.append(db, "welcome", "system", "系统事件")
+                self.workspace.append(db, "welcome", "user", f"原文 {n}" + "段" * 5200)
+            chapter = group_chapters.seal(db, "welcome")
+            db.execute("UPDATE group_chapters SET status='failed' WHERE id=?", (chapter["id"],))
+            before = chapter["end_sequence"] + 1
+            expected = db.execute("""SELECT id, sequence, json_extract(payload,'$.text') FROM messages
+                                     WHERE conversation_id='welcome' AND role IN ('user','bot')
+                                     ORDER BY sequence""").fetchall()
+            entry, = group_chapters.model_directory(db, "welcome", 0, before, "")["chapters"]
+            self.assertEqual(entry["error"]["code"], "unknown")
+            self.assertEqual(entry["message_count"], len(expected))
+            self.assertEqual(entry["page_count"], 2)
+            next_page, found = {"chapter_id": chapter["id"]}, []
+            while next_page:
+                page = group_chapters.read_for_model(db, "welcome", next_page, 0, before)
+                next_page = page["next_page"]
+                for msg in page["messages"]:
+                    text, continuation = msg["text"], msg.get("continuation")
+                    while continuation:
+                        part = group_chapters.read_for_model(db, "welcome", continuation, 0, before)
+                        text += part["text"]
+                        continuation = part["continuation"]
+                    found.append((msg["id"], msg["sequence"], text))
+            self.assertEqual(found, [tuple(row) for row in expected])
+            with self.assertRaisesRegex(ApiError, "必须传 message_id"):
+                group_chapters.read_for_model(db, "welcome", {"chapter_id": chapter["id"], "offset": 1400}, 0, before)
+            with self.assertRaises(ApiError):
+                group_chapters.read_for_model(db, "welcome", {"chapter_id": chapter["id"]}, 0, before - 1)
+
+    def test_group_chapter_records_summary_failure_and_searches_originals_within_bounds(self):
+        self.workspace.update_bot("planner", {"model_id": "live-model"})
+        self.models.proposal_action = lambda *_: "摘要缺少 JSON 字段"
+        with self.workspace.transaction(write=True) as db:
+            msg = self.workspace.append(db, "welcome", "user", "甲" * 450 + "部署回滚阈值")
+            chapter = group_chapters.seal(db, "welcome", "部署回滚阈值")
+            later = self.workspace.append(db, "welcome", "user", "部署回滚阈值更新")
+        self.assertTrue(self.workspace.chapters.process_one())
+        with self.workspace.transaction() as db:
+            before = later["sequence"] + 1
+            rows = group_chapters.model_directory(db, "welcome", 0, before, "部署回滚阈值")["chapters"]
+            self.assertEqual(rows[0]["error"]["code"], "invalid_summary")
+            scoped, = group_chapters.model_directory(db, "welcome", 0, before, "部署回滚阈值",
+                                                      chapter_id=chapter["id"])["chapters"]
+            self.assertEqual(scoped["id"], "message:" + msg["id"])
+            self.assertIn("部署回滚阈值", scoped["match_excerpt"])
+            self.assertEqual(group_chapters.model_directory(db, "welcome", 0, before, "部署回滚阈值",
+                             start_sequence=later["sequence"], end_sequence=later["sequence"])["chapters"][0]["id"],
+                             "message:" + later["id"])
+            self.assertEqual(group_chapters.model_directory(db, "welcome", msg["sequence"], before,
+                             "部署回滚阈值", end_sequence=msg["sequence"]), {"chapters": []})
+            with self.assertRaises(ApiError):
+                group_chapters.model_directory(db, "other", 0, before, "部署回滚阈值", chapter_id=chapter["id"])
 
     def test_finished_vote_closes_a_chapter_once(self):
         bots = [{"id": name, "name": name, "model_id": "live-model"} for name in ("a", "b", "c", "d")]
@@ -773,10 +947,14 @@ class PrototypeTests(unittest.TestCase):
         own_messages = [row["content"] for row in captured["history"] if row["role"] == "assistant"]
         self.assertTrue(any("可以先在群里确认报表" in content for content in own_messages))
 
-    def test_bot_memory_clear_removes_private_history_and_stops_old_context(self):
+    def test_bot_memory_clear_keeps_shared_history_available_on_request(self):
         self.call("PATCH", "/api/bots/planner", {"model_id": "live-model"})
         direct = self.call("POST", "/api/bots/planner/direct", {})
-        self.call("POST", f"/api/conversations/{direct['id']}/messages", {"text": "私聊旧消息", "invoke_bots": True})
+        private = self.send(direct["id"], "私聊旧消息", invoke_bots=True)["message"]
+        with self.workspace.transaction(write=True) as db:
+            db.execute("INSERT INTO memory_notes VALUES (?,?,?,?,?)",
+                       ("planner", "BOT.md", "旧的私人记忆", "[]", 0))
+            chapter = group_chapters.seal(db, "welcome")
         self.call("POST", "/api/module-grants/threads", {"approved": True})
         thread = self.call("POST", "/api/threads", {"bot_id": "planner", "text": "旧 Thread"})
         for _ in range(40):
@@ -787,7 +965,8 @@ class PrototypeTests(unittest.TestCase):
         self.assertIn("二次确认", unconfirmed["error"])
         cleared = self.call("POST", "/api/bots/planner/memory/clear", {"confirmed": True})
         self.assertGreaterEqual(cleared["deletedMessages"], 2)
-        self.assertEqual(cleared["threadIds"], [thread["taskId"]])
+        self.assertEqual(cleared["threadIds"], [])
+        self.assertEqual(self.call("GET", f"/api/threads/{thread['taskId']}")["thread"]["id"], thread["taskId"])
         direct_messages = self.call("GET", f"/api/conversations/{direct['id']}/messages")["messages"]
         self.assertEqual(direct_messages, [])
         group_messages = self.call("GET", "/api/conversations/welcome/messages")["messages"]
@@ -796,6 +975,49 @@ class PrototypeTests(unittest.TestCase):
         model_messages = self.received[-1][1]["messages"]
         self.assertFalse(any("如果工作 PC 暂时离线" in str(message.get("content")) for message in model_messages))
         self.assertTrue(any("清除后的新问题" in str(message.get("content")) for message in model_messages))
+        old = next(message for message in group_messages if "工作 PC 暂时离线" in message["text"])
+        with self.workspace.transaction() as db:
+            cutoff = self.workspace.read_workspace(db)["botMemoryCursors"]["planner"]
+            self.assertIsNone(db.execute("SELECT 1 FROM memory_notes WHERE owner='planner'").fetchone())
+
+        def capture(bot, history, tools, execute, instructions_extra="", should_stop=None):
+            result = execute("group_chapter_search", {
+                "query": "报表", "start_sequence": 1, "end_sequence": cutoff})
+            self.assertIn(f"message:{old['id']}", [item["id"] for item in result["chapters"]])
+            self.assertIn("共享群聊记录", instructions_extra)
+            archive = execute("group_chapter_read", {"chapter_id": chapter["id"]})
+            self.assertIn(old["id"], [message["id"] for message in archive["messages"]])
+            message = execute("group_chapter_read", {"chapter_id": "message:" + old["id"]})
+            self.assertEqual(message["text"], old["text"])
+            round_info = execute("group_chapter_read", {"chapter_id": "round:" + old["id"]})
+            self.assertTrue(round_info["replies"])
+            with self.assertRaises(ApiError):
+                execute("group_chapter_read", {"chapter_id": "message:" + private["id"]})
+            return "已找到群聊原文"
+
+        self.models.respond_with_tools = capture
+        self.send("welcome", "查一下早期报表记录", invoke_bots=True, bot_ids=["planner"])
+
+    def test_direct_response_in_flight_cannot_repopulate_privately_cleared_history(self):
+        self.workspace.update_bot("planner", {"model_id": "live-model"})
+        direct = self.call("POST", "/api/bots/planner/direct", {})
+        entered, release = Event(), Event()
+
+        def delayed(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(8))
+            return "清除前那条私聊的迟到回复"
+
+        self.models.respond_with_tools = delayed
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(self.send, direct["id"], "待清除的私聊", invoke_bots=True)
+            try:
+                self.assertTrue(entered.wait(5))
+                self.call("POST", "/api/bots/planner/memory/clear", {"confirmed": True})
+            finally:
+                release.set()
+            self.assertEqual(pending.result(timeout=8)["replies"], [])
+        self.assertEqual(self.call("GET", f"/api/conversations/{direct['id']}/messages")["messages"], [])
 
 
     def test_workflow_http_versions_and_run_cursor(self):

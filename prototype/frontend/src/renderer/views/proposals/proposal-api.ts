@@ -1,6 +1,23 @@
 import type { HostClient } from '../../client/host-client'
 import { asRecord, normalizeProposal, type ProposalSnapshot } from '@shared/proposal'
 
+export interface ProposalListItem {
+  id: string
+  group_id: string
+  title: string
+  goal: string
+  phase: string
+  revision: number
+  created_at: number | string | null
+  published_at: number | string | null
+  auto_advance: boolean
+  paused: boolean
+  active_issue_id: string | null
+  issue_count: number
+  pending_count: number
+  vote_count: number
+}
+
 export interface CreateProposalInput {
   title: string
   goal: string
@@ -24,6 +41,31 @@ function requireProposal(raw: unknown, message: string): ProposalSnapshot {
   const proposal = normalizeProposal(raw)
   if (!proposal) throw new Error(message)
   return proposal
+}
+
+export async function fetchGroupProposals(client: HostClient, groupId: string): Promise<ProposalListItem[]> {
+  const response = asRecord(await client.call<unknown>('groupProposals', { groupId }))
+  const rows = Array.isArray(response.proposals) ? response.proposals : []
+  return rows.map((raw) => {
+    const row = asRecord(raw)
+    const phase = typeof row.phase === 'string' ? row.phase : 'draft'
+    return {
+      id: typeof row.id === 'string' ? row.id : '',
+      group_id: typeof row.group_id === 'string' ? row.group_id : groupId,
+      title: typeof row.title === 'string' ? row.title : '未命名方案',
+      goal: typeof row.goal === 'string' ? row.goal : '',
+      phase,
+      revision: typeof row.revision === 'number' ? row.revision : 0,
+      created_at: typeof row.created_at === 'number' || typeof row.created_at === 'string' ? row.created_at : null,
+      published_at: typeof row.published_at === 'number' || typeof row.published_at === 'string' ? row.published_at : null,
+      auto_advance: row.auto_advance !== false,
+      paused: row.paused === true,
+      active_issue_id: typeof row.active_issue_id === 'string' ? row.active_issue_id : null,
+      issue_count: typeof row.issue_count === 'number' ? row.issue_count : 0,
+      pending_count: typeof row.pending_count === 'number' ? row.pending_count : 0,
+      vote_count: typeof row.vote_count === 'number' ? row.vote_count : 0,
+    }
+  }).filter((item) => item.id)
 }
 
 export async function fetchGroupProposal(client: HostClient, groupId: string): Promise<ProposalSnapshot | null> {

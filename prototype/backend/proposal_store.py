@@ -4,12 +4,12 @@ from datetime import datetime
 from hashlib import sha256
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from threading import Event, Thread
+from threading import Event, Lock, Thread
 from time import time
 
 import group_chapters
 from api_fields import ApiError, now
-from models import ModelError, ModelTransientError
+from models import ChatTurn, ModelError, ModelInterrupted, ModelTransientError
 from proposals import OWNER, Proposal, entry, field, key, require, unique_ids
 from voting import VoteError
 
@@ -151,6 +151,8 @@ class Proposals:
         self.stopping = Event()
         self.pool = ThreadPoolExecutor(max_workers=8, thread_name_prefix="proposal-model")
         self.timer = None
+        self.turn_lock = Lock()
+        self.turns = {}
 
     @staticmethod
     def install(db):
@@ -221,7 +223,6 @@ class Proposals:
         with self.ws.transaction(write=True) as db:
             _, roster = self.room(db, group_id)
             require(set(members) <= roster.keys(), "正式成员须当前在群内")
-            require(not self.group(db, group_id, active=True), "本群已有未完成的方案", 409)
             proposal = Proposal({
                 "id": key(), "group_id": group_id, "title": title, "goal": goal, "constraints": constraints,
                 "writer_id": writer, "member_ids": members, "include_owner": include_owner,
@@ -229,6 +230,7 @@ class Proposals:
                 "auto_advance": automatic,
                 "body_revision": 0, "deadline": None, "paragraphs": [], "annotations": [], "issues": [],
                 "active_issue_id": None, "votes": [], "history": [], "queue": [], "activity": {},
+                "paused": False, "paused_at": None,
                 "published_at": None, "created_at": now(), "requests": {},
             })
             proposal.audit("create", writer_id=writer, member_ids=members[:], include_owner=include_owner)
@@ -248,6 +250,34 @@ class Proposals:
         if not draft:
             return {"proposal": None}
         return self.get(draft.d["id"])
+
+    def list_for_group(self, group_id, payload=None):
+        with self.ws.transaction() as db:
+            self.room(db, group_id)
+            rows = db.execute(
+                "SELECT id, phase, payload FROM proposals WHERE group_id=? ORDER BY (phase='published'), rowid DESC",
+                (group_id,)).fetchall()
+        result = []
+        for proposal_id, phase, raw in rows:
+            proposal = Proposal(json.loads(raw))
+            result.append({
+                "id": proposal_id,
+                "group_id": group_id,
+                "title": proposal.d.get("title", ""),
+                "goal": proposal.d.get("goal", ""),
+                "phase": phase,
+                "revision": proposal.d.get("revision", 0),
+                "created_at": proposal.d.get("created_at"),
+                "published_at": proposal.d.get("published_at"),
+                "auto_advance": proposal.d.get("auto_advance", True),
+                "paused": bool(proposal.d.get("paused", False)),
+                "active_issue_id": proposal.d.get("active_issue_id"),
+                "issue_count": len(proposal.d.get("issues", [])),
+                "pending_count": sum(1 for row in proposal.d.get("issues", [])
+                                     if row.get("status") not in {"resolved", "decided", "merged"}),
+                "vote_count": sum(1 for row in proposal.d.get("votes", []) if row.get("status") == "open"),
+            })
+        return {"proposals": result}
 
     def expire_one(self, proposal_id, clock):
         with self.ws.transaction() as db:
@@ -304,6 +334,8 @@ class Proposals:
             if "revision" in payload:
                 require(type(payload["revision"]) is int and payload["revision"] == proposal.d["revision"],
                         "方案版本已变化，请刷新后重试", 409)
+            if proposal.paused and name not in {"pause", "resume"}:
+                require(False, "方案已暂停，请先继续方案", 409)
             if name == "reopen":
                 active = self.group(db, proposal.d["group_id"], active=True)
                 require(not active or active.d["id"] == proposal_id, "本群已有新方案，请先处理该方案", 409)
@@ -339,6 +371,8 @@ class Proposals:
                 if len(proposal.d["requests"]) > 1000:
                     del proposal.d["requests"][next(iter(proposal.d["requests"]))]
             self.save(db, proposal)
+        if name == "pause":
+            self.cancel_turns(proposal_id)
         for callback, args in jobs:
             self.submit(callback, *args)
         return {"proposal": self.snapshot(proposal)}
@@ -469,7 +503,7 @@ class Proposals:
                     timeout = proposal.d["phase_seconds"]
                 prompt = ("继续执笔同一份方案，本次只输出下一段完整正文，避免重复已写内容。"
                           '末段应收束全文。返回 {"text":"完整段落"}。')
-                value = self.model(bot, prompt, context, timeout)
+                value = self.model(proposal_id, bot, prompt, context, timeout)
                 jobs = []
                 with self.ws.transaction(write=True) as db:
                     proposal = self.checked_job(db, proposal_id, job, bot, {"draft"})
@@ -496,7 +530,8 @@ class Proposals:
         proposal = self.read(db, proposal_id)
         _, roster = self.room(db, proposal.d["group_id"])
         current = roster.get(bot["id"])
-        require(not self.stopping.is_set() and self.current(proposal, job) and proposal.phase in phases
+        require(not self.stopping.is_set() and self.current(proposal, job) and not proposal.paused
+                and proposal.phase in phases
                 and current and current.get("model_id") == bot.get("model_id") and bot["id"] in proposal.d["member_ids"],
                 "模型任务所属窗口、成员或模型已变化", 409)
         return proposal
@@ -608,7 +643,7 @@ class Proposals:
             if deadline is not None:
                 timeout = min(timeout, deadline - time())
                 require(timeout > 0, "模型任务所属窗口已关闭", 409)
-            value = self.model(bot, prompt, context, timeout)
+            value = self.model(proposal_id, bot, prompt, context, timeout)
             actor = bot["id"]
             with self.ws.transaction(write=True) as db:
                 phases = {"draft", "reading"} if target["phase"] in {"draft", "reading"} else {target["phase"]}
@@ -753,7 +788,7 @@ class Proposals:
         jobs = []
         with self.ws.transaction(write=True) as db:
             proposal = self.read(db, proposal_id, required=False)
-            if not proposal or not proposal.automatic or proposal.phase == "published":
+            if not proposal or not proposal.automatic or proposal.paused or proposal.phase == "published":
                 return
             _, roster = self.room(db, proposal.d["group_id"])
             cleaned = cleanup_activity(proposal)
@@ -815,8 +850,35 @@ class Proposals:
         for callback, args in jobs:
             self.submit(callback, *args)
 
-    def model(self, bot, instruction, context, timeout):
-        raw = self.ws.models.proposal_action(bot, instruction + "\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":")), timeout)
+    def cancel_turns(self, proposal_id=None):
+        with self.turn_lock:
+            if proposal_id is None:
+                turns = [turn for group in self.turns.values() for turn in group]
+            else:
+                turns = list(self.turns.get(proposal_id, ()))
+        for turn in turns:
+            turn.stop()
+
+    def model(self, proposal_id, bot, instruction, context, timeout):
+        turn = ChatTurn("proposal:" + proposal_id)
+        with self.turn_lock:
+            self.turns.setdefault(proposal_id, set()).add(turn)
+        try:
+            raw = turn.run(
+                self.ws.models.proposal_action,
+                bot,
+                instruction + "\n" + json.dumps(context, ensure_ascii=False, separators=(",", ":")),
+                timeout,
+            )
+        except ModelInterrupted:
+            raise ApiError("方案已暂停或讨论已中止", 409) from None
+        finally:
+            with self.turn_lock:
+                group = self.turns.get(proposal_id)
+                if group is not None:
+                    group.discard(turn)
+                    if not group:
+                        self.turns.pop(proposal_id, None)
         if raw.startswith("\x60\x60\x60") and raw.endswith("\x60\x60\x60") and "\n" in raw:
             raw = raw[raw.find("\n") + 1:-3].strip()
         result = json.loads(raw)
@@ -871,6 +933,7 @@ class Proposals:
 
     def close(self):
         self.stopping.set()
+        self.cancel_turns()
         if self.timer:
             self.timer.join(timeout=2)
         self.pool.shutdown(wait=False, cancel_futures=True)

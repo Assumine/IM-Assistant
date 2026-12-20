@@ -1,39 +1,38 @@
 import type { PathDraft, PathStep, PathStepKind } from './path-api'
 
 const STEP_ID = /^[A-Za-z_][A-Za-z0-9_-]{0,63}$/
+const TOOL_REF = /^[a-z][a-z0-9-]{0,62}(?:@(?:0|[1-9]\d{0,5})(?:\.(?:0|[1-9]\d{0,5})){2})?(?:\/[a-z][a-z0-9-]{0,62})?$/
 const REFERENCE = /^\$([A-Za-z_][A-Za-z0-9_-]{0,63})(?:\.([\w-]+(?:\.[\w-]+)*))?$/
-const STEP_KINDS = new Set<PathStepKind>(['trigger', 'tool', 'reason', 'condition', 'approval', 'output'])
+const STEP_KINDS = new Set<PathStepKind>(['trigger', 'tool', 'reason', 'python', 'condition', 'approval', 'output'])
 
-export const STEP_META: Record<PathStepKind, { title: string; description: string; example: string }> = {
+export const STEP_META: Record<PathStepKind, { title: string; description: string }> = {
   trigger: {
     title: '触发',
     description: '路径入口，可省略。可声明 input_schema 校验运行输入。',
-    example: '{"type":"object","properties":{"ballots":{"type":"array"}},"required":["ballots"]}',
   },
   tool: {
     title: '插件工具',
-    description: '调用已为绑定 Bot 启用的插件版本，参数使用数据映射。',
-    example: '{"tool":"vote-tally@1.3.0","params":{"ballots":"$trigger.input.ballots"},"out":"ranked","timeout_ms":30000,"retry":{"max":2,"backoff":"exp"}}',
+    description: '调用已为绑定 Bot 启用的插件版本或动作，格式 name[@version]/action，参数使用数据映射。',
   },
   reason: {
     title: '模型推理',
     description: '唯一会调用模型的节点。提取任务明确，输出必须符合 JSON Schema。',
-    example: '{"task":"把排名整理成一句结论","input":{"ranked":"$s1.out.ranked"},"out_schema":{"type":"string"},"timeout_ms":120000}',
+  },
+  python: {
+    title: 'Python 校验',
+    description: '确定性计算节点，禁网、禁写、无工具权限；输出必须符合 Schema。',
   },
   condition: {
     title: '条件分支',
     description: '根据一个数据引用比较结果选择 yes 或 no 后继。',
-    example: '{"on":"$s2.out","op":"empty","value":false,"yes":"s3","no":"s4"}',
   },
   approval: {
     title: '人工审批',
     description: '暂停运行，等待用户批准或拒绝后继续。',
-    example: '{"message":"确认发布排名结果吗？"}',
   },
   output: {
     title: '输出',
     description: '路径必须由输出节点结束；输出值来自一个上游字段。',
-    example: '{"from":"$s3.out"}',
   },
 }
 
@@ -46,6 +45,7 @@ export function emptyStep(kind: PathStepKind, steps: PathStep[]): PathStep {
     case 'trigger': return { id, kind }
     case 'tool': return { id, kind, tool: '', params: {}, out: 'out' }
     case 'reason': return { id, kind, task: '', input: {}, out_schema: { type: 'string' }, out: 'out', timeout_ms: 120000 }
+    case 'python': return { id, kind, input: {}, input_schema: { type: 'object' }, output_schema: { type: 'object' }, code: '', imports_allow: ['json'], timeout_ms: 30000, memory_limit: 256, network: false, fs_write: false, out: 'out' }
     case 'condition': return { id, kind, on: '', op: 'empty', value: true, yes: '', no: '' }
     case 'approval': return { id, kind, message: '确认继续吗？' }
     case 'output': return { id, kind, from: '' }
@@ -67,7 +67,9 @@ export function checkPathDraft(draft: PathDraft): string[] {
     if (step.kind === 'trigger' && index !== 0) errors.push('触发节点只能位于第一步')
     if (step.id === 'trigger' && step.kind !== 'trigger') errors.push('编号 trigger 只能用于触发节点')
     if (step.kind === 'tool') {
-      if (!step.tool?.trim()) errors.push(`${step.id} 未选择插件`)
+      const tool = step.tool?.trim()
+      if (!tool) errors.push(`${step.id} 未选择插件`)
+      else if (!TOOL_REF.test(tool)) errors.push(`${step.id} 的插件引用应为 name[@version]/action`)
       if (!isRecord(step.params)) errors.push(`${step.id} 工具参数必须是 JSON 对象`)
       if (step.timeout_ms != null && (!Number.isInteger(step.timeout_ms) || step.timeout_ms < 1 || step.timeout_ms > 60000)) errors.push(`${step.id} 工具超时应为 1–60000 ms`)
       if (step.retry && (!Number.isInteger(step.retry.max) || step.retry.max < 0 || step.retry.max > 5)) errors.push(`${step.id} 重试次数应为 0–5`)
@@ -77,6 +79,15 @@ export function checkPathDraft(draft: PathDraft): string[] {
       if (!isRecord(step.input)) errors.push(`${step.id} 推理输入必须是 JSON 对象`)
       if (!isRecord(step.out_schema)) errors.push(`${step.id} 输出 Schema 必须是 JSON 对象`)
       if (step.timeout_ms != null && (!Number.isInteger(step.timeout_ms) || step.timeout_ms < 1 || step.timeout_ms > 600000)) errors.push(`${step.id} 推理超时应为 1–600000 ms`)
+    }
+    if (step.kind === 'python') {
+      if (!isRecord(step.input)) errors.push(`${step.id} Python 输入必须是 JSON 对象`)
+      if (!isRecord(step.input_schema)) errors.push(`${step.id} 输入 Schema 必须是 JSON 对象`)
+      if (!isRecord(step.output_schema)) errors.push(`${step.id} 输出 Schema 必须是 JSON 对象`)
+      if (!step.code?.trim()) errors.push(`${step.id} 未填写 Python 源码`)
+      if (step.timeout_ms != null && (!Number.isInteger(step.timeout_ms) || step.timeout_ms < 100 || step.timeout_ms > 60000)) errors.push(`${step.id} Python 超时应为 100–60000 ms`)
+      if (step.memory_limit != null && (!Number.isInteger(step.memory_limit) || step.memory_limit < 16 || step.memory_limit > 512)) errors.push(`${step.id} Python 内存上限应为 16–512 MiB`)
+      if (step.retry && (!Number.isInteger(step.retry.max) || step.retry.max < 0 || step.retry.max > 5)) errors.push(`${step.id} 重试次数应为 0–5`)
     }
     if (step.kind === 'approval' && !step.message?.trim()) errors.push(`${step.id} 未填写审批提示`)
     if (step.kind === 'condition') {
@@ -164,7 +175,7 @@ export function checkPathDraft(draft: PathDraft): string[] {
 
     for (const step of draft.steps) {
       const refs: string[] = []
-      if (step.kind === 'tool' || step.kind === 'reason') {
+      if (step.kind === 'tool' || step.kind === 'reason' || step.kind === 'python') {
         const tree = step.kind === 'tool' ? step.params : step.input
         collectMappingReferences(tree, step.id, refs, errors)
       } else if (step.kind === 'condition' && step.on) {

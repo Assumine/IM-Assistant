@@ -14,6 +14,27 @@ test('a linear tool path accepts trigger and upstream references', () => {
   assert.deepEqual(checkPathDraft(draft(steps)), [])
 })
 
+test('tool references accept optional plugin versions and actions', () => {
+  const steps: PathStep[] = [
+    { id: 's1', kind: 'trigger', next: 's2' },
+    { id: 's2', kind: 'tool', tool: 'research-notes@1.0.0/read', params: {}, next: 's3' },
+    { id: 's3', kind: 'output', from: '$s2.out' },
+  ]
+  assert.deepEqual(checkPathDraft(draft(steps)), [])
+
+  steps[1] = { id: 's2', kind: 'tool', tool: 'research-notes/read', params: {}, next: 's3' }
+  assert.deepEqual(checkPathDraft(draft(steps)), [])
+})
+
+test('tool references reject malformed action suffixes', () => {
+  const steps: PathStep[] = [
+    { id: 's1', kind: 'trigger', next: 's2' },
+    { id: 's2', kind: 'tool', tool: 'research-notes@1.0.0/read/extra', params: {}, next: 's3' },
+    { id: 's3', kind: 'output', from: '$s2.out' },
+  ]
+  assert.ok(checkPathDraft(draft(steps)).some((error) => error.includes('name[@version]/action')))
+})
+
 test('mapping leaves must be references rather than inline constants', () => {
   const steps: PathStep[] = [
     { id: 's1', kind: 'trigger', next: 's2' },
@@ -54,4 +75,16 @@ test('reason accepts the backend maximum timeout and defaults are explicit in th
     { id: 's3', kind: 'output', from: '$s2.out' },
   ]
   assert.deepEqual(checkPathDraft(draft(steps)), [])
+})
+
+test('python nodes require explicit schemas, code and allow only declared input mapping', () => {
+  const steps: PathStep[] = [
+    { id: 's1', kind: 'trigger', next: 's2' },
+    { id: 's2', kind: 'python', input: { value: '$trigger.input.value' }, input_schema: { type: 'object' },
+      output_schema: { type: 'object' }, code: 'print("{}")', imports_allow: ['json'], network: false, fs_write: false, next: 's3' },
+    { id: 's3', kind: 'output', from: '$s2.out' },
+  ]
+  assert.deepEqual(checkPathDraft(draft(steps)), [])
+  steps[1] = { ...steps[1], code: '' }
+  assert.ok(checkPathDraft(draft(steps)).some((error) => error.includes('未填写 Python 源码')))
 })

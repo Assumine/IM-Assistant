@@ -28,6 +28,7 @@ import { AnalyticsSheet } from './AnalyticsSheet'
 import { BotTransferSection } from './BotTransferSection'
 import { HiddenBotsSection } from './HiddenBotsSection'
 import { ModelRegistrySettings } from './ModelRegistrySettings'
+import { GroupSummarySettings } from './GroupSummarySettings'
 import { SandboxConsole } from './SandboxConsole'
 import { sandboxRequests, subscribeSandboxRequests } from '../../lib/sandbox'
 
@@ -230,6 +231,7 @@ function GeneralSettings() {
         </Switch>
       </CardSection>
       {false ? <PrivacySettings /> : null}
+      <GroupSummarySettings />
       <BotTransferSection />
       <HiddenBotsSection />
       {/* One row a link, as the card's other rows: the card is their fill, so they need none of their own. */}

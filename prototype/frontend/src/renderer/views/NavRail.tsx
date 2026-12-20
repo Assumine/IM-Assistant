@@ -13,12 +13,13 @@ import './nav-rail.css'
  * optionally on one tab and agent. */
 export const OpenExtensions = createContext<((computerId: string, focus?: ExtensionFocus) => void) | null>(null)
 
-export type AppPage = 'bots' | 'threads' | 'workflows' | 'computers' | 'network' | 'extensions' | 'usage' | 'settings'
+export type AppPage = 'bots' | 'threads' | 'workflows' | 'plugins' | 'computers' | 'network' | 'extensions' | 'usage' | 'settings'
 
 const ENTRIES: { id: AppPage; title: string; icon: string }[] = [
   { id: 'bots', title: 'Bots', icon: 'bot' },
   { id: 'threads', title: 'Threads', icon: 'checklist' },
   { id: 'workflows', title: 'Workflows', icon: 'flowchart' },
+  { id: 'plugins', title: 'Plugins', icon: 'shippingbox' },
   { id: 'computers', title: 'Computers', icon: 'desktopcomputer' },
   { id: 'network', title: 'Network', icon: 'codync.network' },
   { id: 'extensions', title: 'Extensions', icon: 'square.grid.2x2' },
@@ -30,7 +31,7 @@ export const pageIcon = (page: AppPage) => ENTRIES.find((entry) => entry.id === 
 
 /**
  * The window's pages down its leading edge, icons only: Bots, Threads, Workflows (`workflows`: while a computer
- * offers them), Computers, Network, Extensions and Usage,
+ * offers them), Plugins, Computers, Network, Extensions and Usage,
  * then an available update, the account notice, Settings and the account's avatar, which opens the account's menu. `dots`
  * marks an entry with the highest notification dot of what is in it (Bots, Threads, Extensions), no count;
  * `approvals` counts the devices waiting to be let in (on Computers).

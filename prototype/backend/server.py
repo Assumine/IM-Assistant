@@ -99,6 +99,8 @@ ROUTES = (
     ("PATCH", r"/api/bots/([\w-]+)", "update_bot"),
     ("POST", r"/api/bots/([\w-]+)/promote", "promote"),
     ("POST", r"/api/bots/([\w-]+)/direct", "direct"),
+    ("GET", r"/api/settings/group-summary", "get_group_summary_settings"),
+    ("PATCH", r"/api/settings/group-summary", "update_group_summary_settings"),
     ("GET", r"/api/groups/([\w-]+)/context/items", "group_context_items"),
     ("POST", r"/api/groups/([\w-]+)/context/items", "confirm_group_context"),
     ("DELETE", r"/api/groups/([\w-]+)/context/items/([\w-]+)", "revoke_group_context"),
@@ -520,6 +522,7 @@ class LocalRequest(BaseHTTPRequestHandler):
         root = self.server.frontend
         if root is None:
             raise ApiError("前端尚未打包，API 可从 /api/state 使用", 404)
+        root = root.resolve()
         target = (root / unquote(path).lstrip("/")).resolve()
         if not target.is_relative_to(root):
             raise ApiError("找不到页面", 404)

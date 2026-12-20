@@ -25,7 +25,9 @@ try {
     $pythonArgs = @(
         '-m', 'PyInstaller', '--noconfirm', '--onefile', '--name', 'Codync-Prototype',
         '--distpath', $output, '--workpath', (Join-Path $buildPath 'build'), '--specpath', $buildPath,
-        '--add-data', "${frontendSource}:frontend", (Join-Path $prototypeRoot 'backend/server.py')
+        '--add-data', "${frontendSource}:frontend",
+        '--add-data', "$(Join-Path $prototypeRoot 'backend/plugin_repo'):plugin_repo",
+        (Join-Path $prototypeRoot 'backend/server.py')
     )
     & python @pythonArgs
     if ($LASTEXITCODE -ne 0) { throw "PyInstaller 打包失败，退出码 $LASTEXITCODE" }

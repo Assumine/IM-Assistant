@@ -408,6 +408,62 @@ class ProposalTests(unittest.TestCase):
         self.assertEqual(state["phase"], "frozen")
         self.assertEqual(self.act("publish")["phase"], "published")
 
+    def test_pause_freezes_discussion_jobs_and_resume_extends_deadline(self):
+        self.switch_to_auto()
+        row = self.act("paragraph", text="先测试，再发布。")["paragraphs"][0]["sentences"][0]
+        issue_id = self.note(row["id"], "确认暂停行为")
+        self.act("finish_draft")
+        self.act("advance")
+        started = Event()
+        released = Event()
+        self.addCleanup(released.set)
+        calls = []
+
+        def model(bot, raw, timeout):
+            calls.append(bot["id"])
+            started.set()
+            released.wait(5)
+            return json.dumps({"action": "discuss", "text": "迟到意见"})
+
+        self.models.proposal_action = model
+        self.tick()
+        self.assertTrue(started.wait(3))
+        paused = self.act("pause")
+        self.assertTrue(paused["paused"])
+        self.assertEqual(paused["active_issue_id"], issue_id)
+        self.assertFalse(any(job["state"] == "running" for job in paused["activity"].values()))
+        with self.assertRaises(ApiError) as blocked:
+            self.act("advance")
+        self.assertEqual(blocked.exception.status, 409)
+        self.store.expire_one(self.proposal_id, time() + 10000)
+        self.assertEqual(self.get()["phase"], "discussion")
+        released.set()
+        sleep(.15)
+        with self.ws.transaction(write=True) as db:
+            proposal = self.store.read(db, self.proposal_id)
+            before = proposal.d["deadline"]
+            proposal.d["paused_at"] = time() - 30
+            self.store.save(db, proposal)
+        resumed = self.act("resume")
+        self.assertFalse(resumed["paused"])
+        with self.ws.transaction() as db:
+            after = self.store.read(db, self.proposal_id).d["deadline"]
+        self.assertGreaterEqual(after, before + 29)
+        calls_before = len(calls)
+        self.tick()
+        until = monotonic() + 3
+        while len(calls) == calls_before and monotonic() < until:
+            sleep(.02)
+        self.assertGreater(len(calls), calls_before)
+
+    def test_group_lists_multiple_proposals_and_creation_keeps_earlier_ones(self):
+        second = self.store.create(self.room, {**self.config, "title": "第二份方案"})["proposal"]
+        rows = self.store.list_for_group(self.room)["proposals"]
+        self.assertEqual({row["id"] for row in rows}, {self.proposal_id, second["id"]})
+        self.assertEqual([row["title"] for row in rows], ["第二份方案", "上线方案"])
+        self.assertTrue(all(row["phase"] == "draft" for row in rows))
+        self.assertEqual(self.store.for_group(self.room)["proposal"]["id"], second["id"])
+
     def test_new_auto_proposal_starts_draft_and_retries_after_failure(self):
         room = self.ws.create_group({"name": "自动起草"})["id"]
         self.ws.invite(room, {"bot_id": self.writer})

@@ -1,0 +1,104 @@
+{
+  "name": "web-research",
+  "version": "1.0.0",
+  "actions": {
+    "search": {
+      "permissions": [
+        "web:search"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "web",
+          "fn": "search",
+          "in": {
+            "query": "$input.query"
+          },
+          "out": "result"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "content": "$result.content",
+        "truncated": "$result.truncated"
+      }
+    },
+    "fetch": {
+      "permissions": [
+        "web:fetch"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "web",
+          "fn": "fetch",
+          "in": {
+            "url": "$input.url"
+          },
+          "out": "result"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "content": {
+            "type": "string"
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "content",
+          "truncated"
+        ],
+        "additionalProperties": false
+      },
+      "result": {
+        "content": "$result.content",
+        "truncated": "$result.truncated"
+      }
+    }
+  }
+}

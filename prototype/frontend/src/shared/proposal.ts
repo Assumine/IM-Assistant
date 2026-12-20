@@ -167,6 +167,8 @@ export interface ProposalSnapshot {
   draft_paragraphs: number
   phase: ProposalPhase
   auto_advance: boolean
+  paused: boolean
+  paused_at: ProposalTime
   revision: number
   body_revision: number
   frozen_body_revision: number | null
@@ -425,6 +427,8 @@ export function normalizeProposal(raw: unknown): ProposalSnapshot | null {
     draft_paragraphs: num(row.draft_paragraphs, 3),
     phase: PROPOSAL_PHASES.includes(phase) ? phase : 'draft',
     auto_advance: boolean(row.auto_advance, true),
+    paused: boolean(row.paused),
+    paused_at: timeValue(row.paused_at),
     revision: num(row.revision),
     body_revision: num(row.body_revision),
     frozen_body_revision: optionalNum(row.frozen_body_revision),

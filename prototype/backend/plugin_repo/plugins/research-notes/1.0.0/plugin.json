@@ -1,0 +1,158 @@
+{
+  "name": "research-notes",
+  "version": "1.0.0",
+  "actions": {
+    "write": {
+      "permissions": [
+        "file:write:notes"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "file",
+          "fn": "write",
+          "in": {
+            "path": "notes/current.txt",
+            "content": "$input.text"
+          },
+          "out": "saved"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "saved": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "saved"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "read": {
+      "permissions": [
+        "file:read:notes"
+      ],
+      "input": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "file",
+          "fn": "read",
+          "in": {
+            "path": "notes/current.txt"
+          },
+          "out": "text"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "format": {
+      "permissions": [],
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "template",
+          "fn": "render",
+          "in": {
+            "template": "研究笔记\n{{text}}",
+            "text": "$input.text"
+          },
+          "out": "text"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "extract-tags": {
+      "permissions": [],
+      "input": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "steps": [
+        {
+          "op": "regex",
+          "fn": "findall",
+          "in": {
+            "text": "$input.text",
+            "pattern": "#(\\w+)"
+          },
+          "out": "tags"
+        }
+      ],
+      "output": {
+        "type": "object",
+        "properties": {
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "tags"
+        ],
+        "additionalProperties": false
+      }
+    }
+  }
+}

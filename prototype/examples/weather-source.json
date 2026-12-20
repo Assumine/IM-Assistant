@@ -1,0 +1,103 @@
+{
+  "source": "weather.example",
+  "fetched_at": "2026-12-18T00:00:00Z",
+  "sha256": "fixture",
+  "values": [
+    {
+      "hour": 0,
+      "temp_c": -5.0
+    },
+    {
+      "hour": 1,
+      "temp_c": -4.5
+    },
+    {
+      "hour": 2,
+      "temp_c": -4.0
+    },
+    {
+      "hour": 3,
+      "temp_c": -3.5
+    },
+    {
+      "hour": 4,
+      "temp_c": -3.0
+    },
+    {
+      "hour": 5,
+      "temp_c": -2.5
+    },
+    {
+      "hour": 6,
+      "temp_c": -2.0
+    },
+    {
+      "hour": 7,
+      "temp_c": -1.5
+    },
+    {
+      "hour": 8,
+      "temp_c": -1.0
+    },
+    {
+      "hour": 9,
+      "temp_c": -0.5
+    },
+    {
+      "hour": 10,
+      "temp_c": 0.0
+    },
+    {
+      "hour": 11,
+      "temp_c": 0.5
+    },
+    {
+      "hour": 12,
+      "temp_c": 1.0
+    },
+    {
+      "hour": 13,
+      "temp_c": 1.5
+    },
+    {
+      "hour": 14,
+      "temp_c": 2.0
+    },
+    {
+      "hour": 15,
+      "temp_c": 2.5
+    },
+    {
+      "hour": 16,
+      "temp_c": 3.0
+    },
+    {
+      "hour": 17,
+      "temp_c": 3.5
+    },
+    {
+      "hour": 18,
+      "temp_c": 4.0
+    },
+    {
+      "hour": 19,
+      "temp_c": 4.5
+    },
+    {
+      "hour": 20,
+      "temp_c": 5.0
+    },
+    {
+      "hour": 21,
+      "temp_c": 5.5
+    },
+    {
+      "hour": 22,
+      "temp_c": 6.0
+    },
+    {
+      "hour": 23,
+      "temp_c": 6.5
+    }
+  ]
+}

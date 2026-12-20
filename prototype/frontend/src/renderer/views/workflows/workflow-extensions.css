@@ -1,4 +1,4 @@
-/* Versioned paths and plugins live inside the Workflows page, beside the unchanged canvas. */
+/* Versioned paths live inside the Workflows page; plugins have their own rail page. */
 .workflow-hub {
   display: flex;
   flex-direction: column;
@@ -185,6 +185,61 @@
   flex-direction: column;
   gap: 10px;
   padding: 14px 16px;
+}
+
+/* Superseded plugins stay available in a collapsed group so old grants remain manageable. */
+.plugin-legacy-group {
+  display: block;
+}
+.plugin-legacy-summary {
+  padding: 12px 16px;
+  border-radius: var(--radius-l);
+  background: var(--surface);
+  color: var(--text);
+  cursor: pointer;
+}
+.plugin-legacy-summary::marker {
+  color: var(--tertiary);
+}
+.plugin-legacy-summary-content {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  vertical-align: middle;
+}
+.plugin-legacy-content {
+  margin-top: 10px;
+  margin-left: 10px;
+  padding-left: 10px;
+  border-left: 2px solid rgba(var(--text-rgb), 0.08);
+}
+
+/* Per-action schemas and invocation references live inside the owning plugin card. */
+.plugin-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.plugin-action {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 12px;
+  border: 1px solid rgba(var(--text-rgb), 0.06);
+  border-radius: var(--radius-s);
+  background: rgba(var(--text-rgb), 0.035);
+}
+.plugin-action-ref {
+  font-family: var(--mono);
+  font-size: var(--text-caption);
+  color: var(--secondary);
+  overflow-wrap: anywhere;
 }
 
 .path-studio {
@@ -463,4 +518,41 @@
   .path-json-editor { min-height: 300px; }
   .path-approval { flex-wrap: wrap; }
   .plugin-version { padding-inline: 12px; }
+  .plugin-legacy-content { margin-left: 0; padding-left: 8px; }
+  .plugin-action { padding: 9px 10px; }
+}
+
+/* Standalone Plugins page: aligned with Extensions and Settings instead of a Workflows tab. */
+.app-page.plugin-page {
+  overflow: hidden;
+}
+.plugin-page .plugin-center {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 30px 32px 20px;
+}
+.plugin-page .plugin-center.plugin-center-loading {
+  padding: 24px;
+}
+.plugin-page .workflow-extension-heading {
+  align-items: center;
+  min-height: 0;
+  padding: 0 0 14px;
+  border-bottom: 0;
+}
+.plugin-page .workflow-extension-scroll {
+  padding: 14px 0 0;
+}
+@media (max-width: 760px) {
+  .plugin-page .plugin-center {
+    padding: 26px 16px 16px;
+  }
+  .plugin-page .plugin-center.plugin-center-loading {
+    padding: 24px 16px;
+  }
+  .plugin-page .workflow-extension-heading {
+    align-items: flex-start;
+  }
 }

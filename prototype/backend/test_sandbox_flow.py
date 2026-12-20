@@ -161,7 +161,7 @@ class SandboxFlowTests(unittest.TestCase):
         self.assert_clean()
 
     def test_rejected_revoked_expired_and_stopped_do_not_continue(self):
-        for action in ["reject", "stop", "expire", "membership", "mode", "clear"]:
+        for action in ["reject", "stop", "expire", "membership", "mode"]:
             with self.subTest(action=action):
                 key = self.chat()
                 count = len(self.calls)
@@ -181,14 +181,28 @@ class SandboxFlowTests(unittest.TestCase):
                 elif action == "mode":
                     self.ws.update_bot("planner", {"sandbox_access": "read"})
                     self.ws.update_bot("planner", {"sandbox_access": "edit"})
-                elif action == "clear":
-                    self.ws.clear_bot_memory("planner", {"confirmed": True})
                 with self.assertRaises(ApiError):
                     self.decide(key)
                 self.assertEqual(len(self.calls), count)
                 self.assertEqual(self.file("read", path="notes.md")["revision"], self.revision)
                 self.assertNotIn("sandboxRequest", self.replies()[0])
                 self.assert_clean()
+
+    def test_memory_clear_invalidates_private_pending_turn_only(self):
+        group_request = self.chat()
+        direct = self.ws.direct("planner")
+        self.responses.append({"tool_calls": [tool("private", action="overwrite",
+                                                   path="notes.md", revision=self.revision, content="private edit")]})
+        sent = self.ws.send(direct["id"], {"text": "私聊修改", "invoke_bots": True})
+        private_request = sent["replies"][0]["sandboxRequest"]
+        self.ws.clear_bot_memory("planner", {"confirmed": True})
+        with self.assertRaises(ApiError):
+            self.decide(private_request)
+        self.assertEqual(self.file("read", path="notes.md")["revision"], self.revision)
+        self.responses.append({"content": "群内修改完成"})
+        self.decide(group_request)
+        self.assertEqual(self.replies()[-1]["text"], "群内修改完成")
+        self.assert_clean()
 
     def test_expiry_on_read_is_persistent_and_sync_quiesces(self):
         key = self.chat()

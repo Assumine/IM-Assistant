@@ -24,6 +24,8 @@ pwsh -NoProfile -File .\prototype\deploy\Install-Production.ps1
 
 ## 服务管理
 
+`production.json` 的 `backendRelease` 可指定 `releases/<名称>/backend` 下的独立后端版本。该版本若包含 `frontend/index.html`，服务会同时使用同目录下的前端构建。否则使用项目原有的前端。各版本共用原工作区数据库。修改配置后重启 `IM-Assistant Server`。回退时恢复上次生产配置并重启。
+
 ```powershell
 Get-ScheduledTask -TaskName 'IM-Assistant Server','IM-Assistant Tunnel'
 Start-ScheduledTask -TaskName 'IM-Assistant Server','IM-Assistant Tunnel'

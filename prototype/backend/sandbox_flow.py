@@ -81,9 +81,8 @@ class SandboxFlow:
         chat = next((item for item in data["conversations"] if item["id"] == source.target), None)
         if not chat or bot_id not in self.ws.member_ids(data, chat):
             return False
-        cursor = data.get("botMemoryCursors", {}).get(bot_id, 0)
         return bool(db.execute("""SELECT 1 FROM messages WHERE id=? AND conversation_id=?
-                               AND role='user' AND sequence>?""", (source.entry, source.target, cursor)).fetchone())
+                               AND role='user'""", (source.entry, source.target)).fetchone())
 
     def description(self, db, data, key):
         turns = self.turns(db, key)

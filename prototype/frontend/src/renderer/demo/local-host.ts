@@ -1073,6 +1073,15 @@ export class LocalHost {
       }
       case 'listModels':
         return this.request('/models')
+      case 'groupSummarySettings':
+        return this.request('/settings/group-summary')
+      case 'updateGroupSummarySettings': {
+        const payload: Record<string, unknown> = {}
+        for (const key of ['enabled', 'model_id', 'recent_rounds', 'batch_rounds']) {
+          if (key in b) payload[key] = b[key]
+        }
+        return this.request('/settings/group-summary', 'PATCH', payload)
+      }
       case 'createModel':
         return this.request('/models', 'POST', {
           name: str('name'),
@@ -1288,6 +1297,10 @@ export class LocalHost {
       case 'groupProposal': {
         const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
         return this.request(`/groups/${encodeURIComponent(groupId)}/proposal`)
+      }
+      case 'groupProposals': {
+        const groupId = this.localGroupId(str('groupId')) ?? str('groupId')
+        return this.request(`/groups/${encodeURIComponent(groupId)}/proposals`)
       }
       case 'createGroupProposal': {
         const groupId = this.localGroupId(str('groupId')) ?? str('groupId')

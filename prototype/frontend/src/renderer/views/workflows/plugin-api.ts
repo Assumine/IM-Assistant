@@ -5,6 +5,12 @@ export interface PluginSchema {
   [key: string]: unknown
 }
 
+export interface PluginAction {
+  input?: PluginSchema
+  output?: PluginSchema
+  permissions: string[]
+}
+
 export interface PluginVersion {
   version: string
   commit: string
@@ -19,6 +25,7 @@ export interface PluginVersion {
   compatible: boolean
   input?: PluginSchema
   output?: PluginSchema
+  actions?: Record<string, PluginAction>
 }
 
 export interface PluginPackage {
@@ -27,6 +34,7 @@ export interface PluginPackage {
   kind: string
   latest: string
   versions: PluginVersion[]
+  superseded_by?: string
 }
 
 export interface PluginGrant {

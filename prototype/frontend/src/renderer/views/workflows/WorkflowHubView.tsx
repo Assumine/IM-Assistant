@@ -4,18 +4,16 @@ import type { BotRef } from '../../lib/bot-ref'
 import type { RosterItem } from '../../store/app-model'
 import { WorkflowsView, type WorkflowFocus } from './WorkflowsView'
 import { PathStudioView } from './PathStudioView'
-import { PluginCenterView } from './PluginCenterView'
 import './workflow-extensions.css'
 
-type WorkflowMode = 'canvas' | 'paths' | 'plugins'
+type WorkflowMode = 'canvas' | 'paths'
 
 const MODES: { id: WorkflowMode; title: string; icon: string }[] = [
   { id: 'canvas', title: '画布', icon: 'flowchart' },
   { id: 'paths', title: '路径与运行', icon: 'list.bullet.rectangle' },
-  { id: 'plugins', title: '插件', icon: 'shippingbox' },
 ]
 
-/** One Workflows entry: the original canvas and research flow stay intact beside versioned paths and plugins. */
+/** One Workflows entry: the original canvas and research flow stay intact beside versioned paths. */
 export function WorkflowHubView({ focus, onFocused, shown, onShown, roster, openChat }: {
   focus: WorkflowFocus | null
   onFocused: () => void
@@ -45,7 +43,7 @@ export function WorkflowHubView({ focus, onFocused, shown, onShown, roster, open
       <div className="workflow-hub-body">
         {mode === 'canvas' ? (
           <WorkflowsView focus={focus} onFocused={onFocused} shown={shown} onShown={onShown} roster={roster} openChat={openChat} />
-        ) : mode === 'paths' ? <PathStudioView /> : <PluginCenterView />}
+        ) : <PathStudioView />}
       </div>
     </div>
   )

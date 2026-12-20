@@ -101,6 +101,36 @@ def validate(value, s, where="输入"):
         require(s.get("minimum", value) <= value <= s.get("maximum", value), f"{where} 超出范围")
 
 
+PYTHON_ALLOWED_IMPORTS = {"json", "math", "re", "statistics", "datetime", "decimal", "collections", "itertools", "functools", "operator", "sys"}
+PYTHON_BLOCKED_IMPORTS = {"socket", "http", "urllib", "requests", "httpx", "aiohttp", "ftplib", "smtplib",
+                          "subprocess", "os", "pathlib", "shutil", "ctypes", "multiprocessing", "ssl"}
+
+
+def python_code_sha256(source):
+    require(isinstance(source, str) and 1 <= len(source) <= 20000, "Python 源码长度须为 1–20000 字符")
+    return sha256(source.encode("utf-8")).hexdigest()
+
+
+def validate_python_node(node):
+    schema(node.get("input_schema"))
+    schema(node.get("output_schema"))
+    source = node.get("code")
+    require(isinstance(source, str) and 1 <= len(source) <= 20000, "Python 节点缺少源码或源码过长")
+    declared = node.get("imports_allow", [])
+    require(isinstance(declared, list) and all(isinstance(item, str) for item in declared), "imports_allow 必须是字符串数组")
+    require(set(declared) <= PYTHON_ALLOWED_IMPORTS and not (set(declared) & PYTHON_BLOCKED_IMPORTS),
+            "imports_allow 包含不允许的模块")
+    code_hash = node.get("code_sha256")
+    if code_hash is not None:
+        match(code_hash, r"[0-9a-f]{64}", "code_sha256")
+        require(code_hash == python_code_sha256(source), "code_sha256 与源码不一致")
+    memory = node.get("memory_limit", 256)
+    require(type(memory) is int and 16 <= memory <= 512, "memory_limit 须为 16–512 MiB")
+    timeout = node.get("timeout_ms", 30000)
+    require(type(timeout) is int and 100 <= timeout <= 60000, "Python 节点 timeout_ms 须为 100–60000")
+    require(node.get("network", False) is False and node.get("fs_write", False) is False, "Python 节点固定禁网且禁止写文件系统")
+
+
 def check_wiring(node, spec, sources, ctx):
     """Preflight what can be known before any plugin call, including untaken branches."""
     def check(value, expected, label):
@@ -119,7 +149,12 @@ def check_wiring(node, spec, sources, ctx):
         else:
             root, parts = reference(value)
             if root == "trigger":
-                actual = resolve(value, ctx)
+                try:
+                    actual = resolve(value, ctx)
+                except ApiError:
+                    if node["kind"] == "condition":
+                        return
+                    raise
                 if kind:
                     validate(actual, expected, label)
                 return
@@ -139,7 +174,7 @@ def check_wiring(node, spec, sources, ctx):
             require(not kind or not source_type or source_type == kind or
                     (kind == "number" and source_type == "integer"), f"{label} 和 {value} 的类型不一致")
 
-    field = {"tool": "params", "reason": "input", "condition": "on", "output": "from"}.get(node["kind"])
+    field = {"tool": "params", "reason": "input", "python": "input", "condition": "on", "output": "from"}.get(node["kind"])
     if field:
         check(node[field], spec, node["id"])
 
@@ -191,12 +226,32 @@ def mapped(tree, context, *, literals=False):
 
 OPS = {
     "calc": {"group_count", "sort_desc", "count", "sum", "add", "subtract", "multiply", "divide"},
-    "file": {"read", "write"}, "http": {"get"}, "regex": {"search", "findall", "replace"},
-    "template": {"render"},
+    "file": {"read", "write"}, "http": {"get"}, "web": {"search", "fetch"},
+    "regex": {"search", "findall", "replace"}, "template": {"render"},
 }
 
 
 def check_plugin(plugin, meta):
+    if "actions" in plugin:
+        fields(plugin, ("name", "version", "kind", "permissions", "actions"),
+               ("name", "version", "actions"))
+        require(meta["kind"] == "declarative", "只有声明式插件支持多个动作")
+        for key in ("name", "version", "kind", "permissions"):
+            require(plugin.get(key, meta[key]) == meta[key], f"插件 {key} 与目录不一致")
+        actions = plugin["actions"]
+        require(isinstance(actions, dict) and 1 <= len(actions) <= 24, "插件应有 1–24 个动作")
+        declared = set()
+        for key, action in actions.items():
+            match(key, NAME, "动作名")
+            fields(action, ("input", "output", "steps", "result", "permissions"), ("permissions",))
+            perms = action["permissions"]
+            require(isinstance(perms, list) and all(isinstance(p, str) and p in meta["permissions"] for p in perms)
+                    and len(set(perms)) == len(perms), "动作权限必须来自插件授权")
+            declared.update(perms)
+            check_plugin({**action, "name": meta["name"], "version": meta["version"]},
+                         {**meta, "permissions": perms})
+        require(declared == set(meta["permissions"]), "插件声明的权限必须有对应动作")
+        return
     fields(plugin, ("name", "version", "kind", "input", "output", "steps", "result", "language", "source",
                     "permissions", "primitives"), ["input", "output", "name", "version"])
     for key in ("name", "version", "kind", "permissions"):
@@ -224,9 +279,13 @@ def check_plugin(plugin, meta):
         if fn is None and len(OPS[op]) == 1:
             fn = next(iter(OPS[op]))
         require(isinstance(fn, str) and fn in OPS[op], "原语函数无效")
-        if op in ("http", "file"):
-            prefix = "http:" if op == "http" else f"file:{fn}:"
+        if op in ("http", "file", "web"):
+            prefix = {"http": "http:", "file": f"file:{fn}:", "web": f"web:{fn}"}[op]
             require(any(p.startswith(prefix) for p in meta["permissions"]), f"原语缺少 {prefix} 权限声明")
+        if op == "web":
+            expected = "query" if fn == "search" else "url"
+            require(set(step["in"]) == {expected} and isinstance(step["in"][expected], str)
+                    and step["in"][expected].startswith("$"), "网页原语参数必须是单个数据引用")
         if op == "calc":
             require("by" not in step["in"] or isinstance(step["in"]["by"], str), "分组字段无效")
         mapping(step["in"], check, literals=True)
@@ -240,7 +299,10 @@ def check_plugin(plugin, meta):
 
 
 KINDS = {"trigger": {"input_schema"}, "tool": {"tool", "params", "timeout_ms", "retry", "on_error"},
-         "reason": {"task", "input", "out_schema", "timeout_ms"}, "condition": {"on", "op", "value", "yes", "no"},
+         "reason": {"task", "input", "out_schema", "timeout_ms"},
+         "python": {"input", "input_schema", "output_schema", "code", "code_sha256", "timeout_ms",
+                    "memory_limit", "imports_allow", "network", "fs_write", "retry", "on_error"},
+         "condition": {"on", "op", "value", "yes", "no"},
          "approval": {"message"}, "output": {"from"}}
 
 
@@ -262,8 +324,10 @@ class Plan:
             if k == "trigger" and "input_schema" in step:
                 schema(step["input_schema"])
             if k == "tool":
-                tool = match(step.get("tool"), rf"{NAME}(?:@{VERSION})?", "插件")
-                self.tools[key] = tool.partition("@")[::2]
+                tool = match(step.get("tool"), rf"{NAME}(?:@{VERSION})?(?:/{NAME})?", "插件或动作")
+                package, _, action = tool.partition("/")
+                name, _, version = package.partition("@")
+                self.tools[key] = (name, version, action)
                 require(isinstance(step.get("params"), dict), "工具参数必须为对象")
                 retry = step.get("retry", {})
                 fields(retry, ("max", "backoff"))
@@ -272,6 +336,14 @@ class Plan:
                         "不支持的失败处理方式")
             if "timeout_ms" in step:
                 integer(step["timeout_ms"], 1, 600000 if k == "reason" else 60000, "超时")
+            if k == "python":
+                validate_python_node(step)
+                require(isinstance(step.get("input"), dict), "Python 节点缺少 input 映射")
+                retry = step.get("retry", {})
+                fields(retry, ("max", "backoff"))
+                integer(retry.get("max", 0), 0, 5, "重试次数")
+                require(retry.get("backoff", "exp") in ("exp", "fixed") and step.get("on_error", "abort") == "abort",
+                        "不支持的失败处理方式")
             if k == "reason":
                 text_field(step.get("task"), "推理任务", 8000)
                 require("input" in step, "缺少显式推理输入")
@@ -309,7 +381,7 @@ class Plan:
             require(key == self.start or parents[key], f"步骤 {key} 不可达")
             upstream = set.intersection(*(available[src] for src in parents[key])) if parents[key] else set()
             step = self.nodes[key]
-            ref_key = {"tool": "params", "reason": "input", "output": "from", "condition": "on"}.get(step["kind"])
+            ref_key = {"tool": "params", "reason": "input", "python": "input", "output": "from", "condition": "on"}.get(step["kind"])
             refs = self.refs[key] = []
             if ref_key:
                 require(ref_key in step, f"{key} 缺少 {ref_key}")

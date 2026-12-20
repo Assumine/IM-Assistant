@@ -1,6 +1,6 @@
 import type { HostClient } from '../../client/host-client'
 
-export type PathStepKind = 'trigger' | 'tool' | 'reason' | 'condition' | 'approval' | 'output'
+export type PathStepKind = 'trigger' | 'tool' | 'reason' | 'python' | 'condition' | 'approval' | 'output'
 
 export interface PathRetry {
   max: number
@@ -21,6 +21,13 @@ export interface PathStep {
   task?: string
   input?: Record<string, unknown>
   out_schema?: Record<string, unknown>
+  output_schema?: Record<string, unknown>
+  code?: string
+  code_sha256?: string
+  memory_limit?: number
+  imports_allow?: string[]
+  network?: false
+  fs_write?: false
   on?: string
   op?: 'empty' | 'eq' | 'ne' | 'gt' | 'gte' | 'lt' | 'lte' | 'contains'
   value?: unknown
@@ -68,8 +75,13 @@ export interface PathRunStep {
   status: string
   tool?: string
   version?: string
+  action?: string
   params_hash: string | null
+  input_sha256?: string | null
   output_hash?: string | null
+  output_sha256?: string | null
+  code_sha256?: string | null
+  failure_class?: string | null
   elapsed_ms: number
   summary: string
   nondeterministic: boolean
@@ -80,10 +92,17 @@ export interface PathRunStep {
   output?: unknown
 }
 
+export interface PathPluginVersion {
+  name: string
+  version: string
+  sha256: string
+  action?: string
+}
+
 export interface PathRun extends PathRunSummary {
   input?: unknown
   result?: unknown
-  versions: Record<string, { name: string; version: string; sha256: string }>
+  versions: Record<string, PathPluginVersion>
   steps: PathRunStep[]
 }
 
@@ -95,7 +114,7 @@ export interface PathsSnapshot {
 export interface PathPreflight {
   ok: true
   warnings: string[]
-  versions: Record<string, { name: string; version: string; sha256: string }>
+  versions: Record<string, PathPluginVersion>
 }
 
 export const fetchPaths = (client: HostClient) => client.call<PathsSnapshot>('paths')

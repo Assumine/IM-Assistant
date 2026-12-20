@@ -1,0 +1,129 @@
+{
+  "contract_version": "1",
+  "title": "天气日报（Python 校验分支）",
+  "bind_bot": "replace-with-bot-id",
+  "facts": [
+    {
+      "source": "fixture:examples/weather-source.json",
+      "sample": "24 小时逐时温度",
+      "fields": [
+        "source",
+        "fetched_at",
+        "values[].hour",
+        "values[].temp_c"
+      ],
+      "limits": "实际接入前需在 Thread 中调用一次数据源",
+      "fetched_at": "2026-12-18T00:00:00Z"
+    }
+  ],
+  "failures": [
+    {
+      "mode": "timeout",
+      "observed": "未在离线样例中触发",
+      "handling": "retryable + 上限1次"
+    }
+  ],
+  "steps": [
+    {
+      "id": "start",
+      "kind": "trigger",
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "raw_source"
+        ],
+        "properties": {
+          "raw_source": {
+            "type": "object"
+          }
+        }
+      },
+      "next": "validate"
+    },
+    {
+      "id": "validate",
+      "kind": "python",
+      "input": {
+        "raw_source": "$trigger.input.raw_source"
+      },
+      "input_schema": {
+        "type": "object",
+        "required": [
+          "raw_source"
+        ],
+        "properties": {
+          "raw_source": {
+            "type": "object"
+          }
+        }
+      },
+      "output_schema": {
+        "type": "object",
+        "required": [
+          "verdict",
+          "data",
+          "errors",
+          "metrics",
+          "evidence"
+        ],
+        "properties": {
+          "verdict": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object"
+          },
+          "errors": {
+            "type": "array"
+          },
+          "metrics": {
+            "type": "object"
+          },
+          "evidence": {
+            "type": "array"
+          }
+        }
+      },
+      "code": "import json\nimport sys\n\npayload = input\nraw = payload.get('raw_source', {})\nsource = raw.get('source', '')\nobserved_at = raw.get('fetched_at', '')\nvalues = raw.get('values', [])\nerrors = []\nif not source:\n    errors.append({'class': 'missing_field', 'field': 'source', 'detail': '缺少数据来源'})\nif not observed_at:\n    errors.append({'class': 'missing_field', 'field': 'fetched_at', 'detail': '缺少抓取时间'})\nif not isinstance(values, list) or len(values) != 24:\n    errors.append({'class': 'missing_field', 'field': 'hourly', 'detail': '需要24小时逐时数据'})\nclean = []\nfor item in values:\n    temp = item.get('temp_c') if isinstance(item, dict) else None\n    if not isinstance(temp, (int, float)) or not -60 <= temp <= 60:\n        errors.append({'class': 'out_of_range', 'field': 'temp_c', 'detail': '温度缺失或越界'})\n        break\n    clean.append({'hour': item.get('hour'), 'temp_c': temp})\nverdict = 'yes' if not errors else 'no'\nprint(json.dumps({'verdict': verdict, 'data': {'temps': clean, 'missing': bool(errors)}, 'errors': errors, 'metrics': {'rows': len(clean)}, 'evidence': [{'source': source, 'sha256': raw.get('sha256', '')}]}, ensure_ascii=False))\n",
+      "code_sha256": "a8411cefa39570c9bdda6e97abeca4490cd5413e226dba70e3d31b5323a44b07",
+      "timeout_ms": 5000,
+      "memory_limit": 64,
+      "imports_allow": [
+        "json",
+        "sys"
+      ],
+      "network": false,
+      "fs_write": false,
+      "retry": {
+        "max": 1,
+        "backoff": "fixed"
+      },
+      "next": "route"
+    },
+    {
+      "id": "route",
+      "kind": "condition",
+      "on": "$validate.out.verdict",
+      "op": "eq",
+      "value": "yes",
+      "yes": "report",
+      "no": "missing"
+    },
+    {
+      "id": "report",
+      "kind": "output",
+      "from": "$validate.out"
+    },
+    {
+      "id": "missing",
+      "kind": "output",
+      "from": "$validate.out"
+    }
+  ],
+  "unresolved": [
+    "天气 API 的实际服务端点和访问凭据未验证"
+  ],
+  "approval_required": [
+    "接入真实数据源之前"
+  ]
+}
