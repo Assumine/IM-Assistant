@@ -118,7 +118,7 @@ TOOL_CAPABILITIES = {
 }
 
 AGENT_TOOLS += [
-    bot_memory.tool("paths_list", "查看本人绑定的执行路径与已授权插件。插件只在路径中执行。", {}),
+    bot_memory.tool("paths_list", "查看本人绑定的执行路径与已授权插件。已启用插件的动作也可直接作为 plugin__ 工具调用。", {}),
     bot_memory.tool("paths_run", "仅在用户要求时运行本人绑定的路径。相同请求复用 request_id。不能代替用户审批。",
                     {"path_id": "string", "revision": "integer", "input": "object", "request_id": "string"},
                     ["path_id", "revision", "input", "request_id"]),
@@ -523,6 +523,9 @@ class Workspace:
     def tools_for_bot(self, bot, *, research=True):
         allowed = self.effective_capabilities(bot)
         tools = [tool for tool in AGENT_TOOLS if TOOL_CAPABILITIES.get(tool["function"]["name"]) in allowed]
+        if bot.get("id"):
+            with self.transaction() as db:
+                tools.extend(self.paths.plugins.bot_tools(db, bot["id"]))
         if self.chat_features(bot) and web_search.gateway_key(self.models):
             tools.extend(web_search.TOOLS)
         if sandbox_access(bot) == "read":
@@ -1261,6 +1264,8 @@ class Workspace:
             if not self.chat_features(bot):
                 raise ApiError("当前 Bot 没有聊天工具权限", 403)
             return {"tool": tool, "result": web_search.call(tool, args, secret=web_search.gateway_key(self.models))}
+        if tool.startswith("plugin__"):
+            return {"tool": tool, "result": self.paths.bot_tool_call(bot_id, tool, args)}
         capability = TOOL_CAPABILITIES.get(tool)
         if capability is None:
             raise ApiError("Bot 工具不存在", 404)
@@ -2226,7 +2231,8 @@ class Workspace:
             plugins = self.paths.plugins.available(db, bot["id"])
             if plugins:
                 memory_context += ("\n当前 Bot 已启用的插件：" + "、".join(plugins)
-                                   + "。只能通过绑定给你的路径使用，不能直接调用或代替人类审批。\n")
+                                   + "。已启用插件的动作会直接出现在工具列表中（名称以 plugin__ 开头），"
+                                   + "也可以在绑定给你的路径中使用；插件不能代替人类审批。\n")
             voting_members = []
             if can_start_vote:
                 group = find(data["groups"], group_id, "群聊")

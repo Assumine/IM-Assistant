@@ -142,6 +142,36 @@ class Paths:
             if turn:
                 turn.stop()
 
+    def bot_tool_call(self, bot_id, tool_name, params):
+        with self.ws.transaction() as db:
+            data = self.ws.read_workspace(db)
+            find(data["bots"], bot_id, "Bot")
+            name, version, action, meta, definition = self.plugins.resolve_tool(db, bot_id, tool_name)
+
+        def read_file(path):
+            with self.ws.transaction() as db:
+                row = db.execute("SELECT content FROM plugin_files WHERE bot=? AND path=?", (bot_id, path)).fetchone()
+                require(row, "当前 Bot 空间没有该文件", 404)
+                return row[0]
+
+        def guard():
+            turn = ChatTurn.current.get()
+            if turn:
+                turn.check()
+
+        def web_call(fn, args):
+            tool = {"search": "web_search", "fetch": "web_fetch"}.get(fn)
+            require(tool, "未知网页能力", 400)
+            return web_search.call(tool, args, secret=web_search.gateway_key(self.ws.models))
+
+        output, writes = plugin_runtime.execute(
+            meta, definition, params, meta.get("timeout_ms", 30000), read_file, guard, web_call=web_call)
+        if writes:
+            with self.ws.transaction(True) as db:
+                for path, content in writes.items():
+                    db.execute("INSERT OR REPLACE INTO plugin_files VALUES(?,?,?)", (bot_id, path, content))
+        return output
+
     def bot_call(self, actor, tool, args):
         if tool == "paths_list":
             result = self.listing({}, actor=actor)

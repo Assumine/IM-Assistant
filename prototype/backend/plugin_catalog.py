@@ -258,6 +258,61 @@ class Catalog:
             WHERE bot=? AND json_extract(payload,'$.enabled')=1 ORDER BY name""", (bot,))]
 
     @staticmethod
+    def tool_name(name, action=""):
+        raw = "plugin__" + name.replace("-", "_") + "__" + (action or "run").replace("-", "_")
+        if len(raw) <= 64:
+            return raw
+        return raw[:55] + "__" + sha1(raw.encode()).hexdigest()[:8]
+
+    def _tool_definition(self, meta, action, definition):
+        label = f"{meta['name']}@{meta['version']}" + (f"/{action}" if action else "")
+        description = str(meta.get("description") or "").strip()
+        text = f"插件 {label}" + (f"：{description}" if description else "")
+        return {
+            "type": "function",
+            "function": {
+                "name": self.tool_name(meta["name"], action),
+                "description": text[:1000],
+                "parameters": definition["input"],
+            },
+        }
+
+    def bot_tools(self, db, bot_id):
+        """Enabled plugin actions are first-class Bot tools, not only path nodes."""
+        tools = []
+        rows = db.execute("""SELECT name,json_extract(payload,'$.version') FROM plugin_grants
+            WHERE bot=? AND json_extract(payload,'$.enabled')=1 ORDER BY name""", (bot_id,)).fetchall()
+        for name, version in rows:
+            try:
+                meta, plugin = self.enabled_package(db, bot_id, name, version)
+            except ApiError:
+                continue
+            if "actions" in plugin:
+                for action, definition in plugin["actions"].items():
+                    tools.append(self._tool_definition({**meta, "action": action}, action, definition))
+            elif meta.get("kind") != "skill":
+                tools.append(self._tool_definition(meta, "", plugin))
+        return tools
+
+    def resolve_tool(self, db, bot_id, tool_name):
+        rows = db.execute("""SELECT name,json_extract(payload,'$.version') FROM plugin_grants
+            WHERE bot=? AND json_extract(payload,'$.enabled')=1 ORDER BY name""", (bot_id,)).fetchall()
+        for name, version in rows:
+            try:
+                meta, plugin = self.enabled_package(db, bot_id, name, version)
+            except ApiError:
+                continue
+            if "actions" in plugin:
+                for action, definition in plugin["actions"].items():
+                    if self.tool_name(name, action) == tool_name:
+                        return name, version, action, {
+                            **meta, "action": action, "permissions": definition["permissions"],
+                        }, definition
+            elif meta.get("kind") != "skill" and self.tool_name(name) == tool_name:
+                return name, version, "", meta, plugin
+        raise ApiError("插件工具不存在或当前 Bot 未启用", 404)
+
+    @staticmethod
     def grant(db, bot, name):
         row = db.execute("SELECT payload FROM plugin_grants WHERE bot=? AND name=?", (bot, name)).fetchone()
         return json.loads(row[0]) if row else None

@@ -189,6 +189,34 @@ class PathTests(unittest.TestCase):
         self.assertEqual(len(step["code_sha256"]), 64)
         self.assertEqual(len(step["output_sha256"]), 64)
 
+    def test_enabled_plugin_actions_are_direct_bot_tools(self):
+        self.enable("research-notes", "1.0.0", bot="planner")
+        with self.ws.state() as (_, data):
+            bot = next(item for item in data["bots"] if item["id"] == "planner")
+        names = {item["function"]["name"] for item in self.ws.tools_for_bot(bot)}
+        self.assertTrue({"plugin__research_notes__write", "plugin__research_notes__read",
+                         "plugin__research_notes__format", "plugin__research_notes__extract_tags"} <= names)
+        written = self.ws.execute_agent_tool("planner", {
+            "tool": "plugin__research_notes__write", "arguments": {"text": "来自插件工具"},
+        })
+        self.assertEqual(written["result"], {"saved": True})
+        read = self.ws.execute_agent_tool("planner", {
+            "tool": "plugin__research_notes__read", "arguments": {},
+        })
+        self.assertEqual(read["result"], {"text": "来自插件工具"})
+        self.paths.plugins.configure({"bot_id": "planner", "name": "research-notes", "enabled": False})
+        with self.ws.state() as (_, data):
+            bot = next(item for item in data["bots"] if item["id"] == "planner")
+        names = {item["function"]["name"] for item in self.ws.tools_for_bot(bot)}
+        self.assertNotIn("plugin__research_notes__read", names)
+        with self.assertRaises(ApiError):
+            self.ws.execute_agent_tool("planner", {"tool": "plugin__research_notes__read", "arguments": {}})
+        self.enable("web-research", "1.0.0", bot="planner")
+        with self.ws.state() as (_, data):
+            bot = next(item for item in data["bots"] if item["id"] == "planner")
+        names = {item["function"]["name"] for item in self.ws.tools_for_bot(bot)}
+        self.assertTrue({"plugin__web_research__search", "plugin__web_research__fetch"} <= names)
+
     def test_condition_missing_field_routes_no(self):
         steps = [
             {"id": "start", "kind": "trigger", "input_schema": {"type": "object"}},
