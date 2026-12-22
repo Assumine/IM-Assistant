@@ -145,6 +145,50 @@ class PathTests(unittest.TestCase):
         self.assertEqual(missing["result"]["verdict"], "no")
         self.assertTrue(missing["result"]["errors"])
 
+    def test_run_history_endpoint_and_snapshot(self):
+        self.enable("vote-tally")
+        steps = [
+            {"id": "s1", "kind": "tool", "tool": "vote-tally", "params": {"ballots": "$trigger.input.ballots"}},
+            {"id": "end", "kind": "output", "from": "$s1.out.ranked"},
+        ]
+        key = self.save(steps)
+        run = self.await_run(self.start(key, SAMPLE, req="history-1"))
+        self.assertEqual(run["path"]["id"], key)
+        self.assertEqual([step["id"] for step in run["path"]["steps"]], ["s1", "end"])
+        self.assertEqual(run["result"], RANK)
+        listing = self.paths.runs(key, {})
+        self.assertEqual([item["status"] for item in listing["runs"]], ["done"])
+        with self.assertRaises(ApiError):
+            self.paths.runs("missing-path", {})
+
+    def test_local_python_runtime_runs_when_explicitly_enabled(self):
+        code = (
+            "import json\n"
+            "# 中文注释也必须通过 UTF-8 输入传递\n"
+            "x = input.get('temp_c')\n"
+            "ok = isinstance(x, (int, float)) and -60 <= x <= 60\n"
+            "print(json.dumps({'verdict': 'yes' if ok else 'no', "
+            "'data': {'temp_c': x}, 'errors': [] if ok else [{'class': 'out_of_range'}], "
+            "'metrics': {'rows': 1}, 'evidence': []}, ensure_ascii=False))\n"
+        )
+        steps = [
+            {"id": "start", "kind": "trigger", "input_schema": {"type": "object"}},
+            {"id": "check", "kind": "python", "input": {"temp_c": "$trigger.input.temp_c"},
+             "input_schema": {"type": "object", "properties": {"temp_c": {"type": "number"}}, "required": ["temp_c"]},
+             "output_schema": {"type": "object", "required": ["verdict", "data", "errors", "metrics", "evidence"]},
+             "code": code, "imports_allow": ["json"], "timeout_ms": 5000, "memory_limit": 64,
+             "network": False, "fs_write": False, "next": "end"},
+            {"id": "end", "kind": "output", "from": "$check.out"},
+        ]
+        key = self.save(steps)
+        with patch.dict(os.environ, {"IM_PLUGIN_PYTHON_RUNTIME": "local"}), patch("plugin_runtime.docker_image", return_value=None):
+            run = self.await_run(self.start(key, {"temp_c": 12}, req="local-py"))
+        self.assertEqual(run["result"]["verdict"], "yes")
+        self.assertEqual(run["result"]["data"]["temp_c"], 12)
+        step = next(item for item in run["steps"] if item["step_id"] == "check")
+        self.assertEqual(len(step["code_sha256"]), 64)
+        self.assertEqual(len(step["output_sha256"]), 64)
+
     def test_condition_missing_field_routes_no(self):
         steps = [
             {"id": "start", "kind": "trigger", "input_schema": {"type": "object"}},
@@ -606,6 +650,21 @@ class PrimitiveTests(unittest.TestCase):
             with self.assertRaises(ApiError):
                 plugin_runtime.sandbox_code({"language": "py", "source": "print(1)"}, {}, 1)
             process.assert_not_called()
+
+    def test_local_python_runtime_blocks_import_and_file_write(self):
+        with patch.dict(os.environ, {"IM_PLUGIN_PYTHON_RUNTIME": "local"}), patch("plugin_runtime.docker_image", return_value=None):
+            good = plugin_runtime.sandbox_python_node(
+                {"code": "import json\nprint(json.dumps({'ok': True}))\n", "imports_allow": ["json"], "timeout_ms": 5000, "memory_limit": 64},
+                {"input": {}, "trigger": {}, "run": {}, "config": {}}, 5000, "")
+            self.assertEqual(good, {"ok": True})
+            with self.assertRaises(ApiError):
+                plugin_runtime.sandbox_python_node(
+                    {"code": "import socket\nprint('{}')\n", "imports_allow": ["json"], "timeout_ms": 5000, "memory_limit": 64},
+                    {"input": {}, "trigger": {}, "run": {}, "config": {}}, 5000, "")
+            with self.assertRaises(ApiError):
+                plugin_runtime.sandbox_python_node(
+                    {"code": "open('escape.txt', 'w').write('x')\nprint('{}')\n", "imports_allow": ["json"], "timeout_ms": 5000, "memory_limit": 64},
+                    {"input": {}, "trigger": {}, "run": {}, "config": {}}, 5000, "")
 
     def test_file_boundary_and_network_response(self):
         m = Source(BUNDLED).catalog()["read-note"]["versions"]["1.0.0"]

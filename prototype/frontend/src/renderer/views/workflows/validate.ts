@@ -2,10 +2,10 @@ import {
   ALIGNS, MAX_COORD, MAX_EDGES, MAX_FIELD_CHARS, MAX_FIELD_KEYS, MAX_GRAPH_BYTES, MAX_KEY_LEN, MAX_NODES, MAX_SIZE,
   MAX_STROKE_POINTS, MAX_STROKES, NOTE_TONES, SHAPES,
   fieldString, isAnnotation, isNodeKind, ports, workflowBotId,
-  type BotState, type Graph, type GraphProblem, type Node, type NodeKind,
+  type BotState, type Graph, type GraphProblem, type Node,
 } from './workflow.ts'
 
-const KIND_FIELDS: Record<NodeKind, string[]> = {
+const KIND_FIELDS: Record<string, string[]> = {
   trigger: ['trigger', 'timezone'],
   prompt: ['text'],
   agent: ['botId', 'task'],

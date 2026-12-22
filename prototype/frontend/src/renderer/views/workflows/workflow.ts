@@ -4,7 +4,7 @@
 import type { Hello } from '../../../shared/models.ts'
 import type { ResearchDetails } from '../../../shared/research.ts'
 
-export type NodeKind = 'trigger' | 'prompt' | 'agent' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
+export type NodeKind = 'trigger' | 'prompt' | 'agent' | 'tool' | 'reason' | 'python' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape'
 export type PortType = 'text'
 export type Branch = 'yes' | 'no'
 export type EditMode = 'outline' | 'fields' | 'script' | 'readOnly'
@@ -127,6 +127,8 @@ export interface RunSummary {
   startedAt: number
   endedAt?: number | null
   error?: string | null
+  kind?: 'workflow' | 'path'
+  title?: string
 }
 
 /** Node identifiers can be reused by later edits. Only paint steps on their own revision. */
@@ -167,6 +169,15 @@ export interface WorkflowStep {
   startedAt?: number | null
   endedAt?: number | null
   title: string
+  summary?: string
+  elapsedMs?: number
+  failureClass?: string | null
+  nondeterministic?: boolean
+  codeSha256?: string | null
+  tool?: string
+  version?: string
+  action?: string
+  message?: string
 }
 
 export interface RunDetail extends RunSummary {
@@ -208,7 +219,8 @@ export const MAX_SIZE = 100_000
 
 export const isNodeKind = (kind: string): kind is NodeKind => (NODE_KINDS as string[]).includes(kind)
 export const isAnnotation = (kind: string) => kind === 'text' || kind === 'note' || kind === 'shape'
-export const isStep = (kind: string) => isNodeKind(kind) && !isAnnotation(kind)
+const PATH_ONLY_KINDS = new Set(['tool', 'reason', 'python'])
+export const isStep = (kind: string) => (isNodeKind(kind) || PATH_ONLY_KINDS.has(kind)) && !isAnnotation(kind)
 
 /** What a node accepts and what it emits. Notes have neither. */
 export function ports(kind: string): [PortType[], PortType[]] {
@@ -217,6 +229,9 @@ export function ports(kind: string): [PortType[], PortType[]] {
     case 'prompt':
       return [[], ['text']]
     case 'agent':
+    case 'tool':
+    case 'reason':
+    case 'python':
     case 'condition':
     case 'approval':
       return [['text'], ['text']]
@@ -271,10 +286,16 @@ export function nodeTitle(node: Node, botName?: (id: string) => string | undefin
       return firstLine(fieldString(node.fields, 'text')) || 'Prompt'
     case 'agent':
       return name() || 'Agent'
+    case 'tool':
+      return firstLine(fieldString(node.fields, 'tool')) || 'Tool'
+    case 'reason':
+      return firstLine(fieldString(node.fields, 'task')) || 'Reason'
+    case 'python':
+      return 'Python'
     case 'condition':
       return 'Condition'
     case 'approval':
-      return firstLine(fieldString(node.fields, 'question')) || 'Approval'
+      return firstLine(fieldString(node.fields, 'question') || fieldString(node.fields, 'message')) || 'Approval'
     case 'output': {
       if (node.fields.target === 'chat') return name() || 'Notification'
       return 'Notification'
@@ -308,9 +329,9 @@ export function summaryLine(summary: WorkflowSummary | undefined) {
   return runStatusLabel(summary.running) || runStatusLabel(summary.lastRun?.status)
 }
 
-const DEFAULT_WIDTH: Record<string, number> = { prompt: 296, agent: 350, condition: 320, note: 220 }
+const DEFAULT_WIDTH: Record<string, number> = { prompt: 296, agent: 350, tool: 340, reason: 340, python: 380, condition: 320, note: 220 }
 const DEFAULT_HEIGHT: Record<string, number> = {
-  trigger: 168, prompt: 180, agent: 220, condition: 176, approval: 150, output: 150, text: 96, note: 160, shape: 140,
+  trigger: 168, prompt: 180, agent: 220, tool: 220, reason: 220, python: 280, condition: 176, approval: 150, output: 150, text: 96, note: 160, shape: 140,
 }
 
 /**
@@ -342,11 +363,14 @@ export function edgeId(from: string, to: string, branch?: Branch | null, order =
   return branch ? `${from}.${branch}>${to}:${port}` : `${from}>${to}:${port}`
 }
 
-export function makeNode(kind: NodeKind, at: Point, id = newId()): Node {
+export function makeNode(kind: NodeKind, at: Point, id: string = newId()): Node {
   const fields: Fields = {}
   if (kind === 'trigger') fields.trigger = 'manual'
   if (kind === 'prompt' || kind === 'text' || kind === 'note' || kind === 'shape') fields.text = ''
   if (kind === 'agent') { fields.botId = ''; fields.task = '' }
+  if (kind === 'tool') { fields.tool = ''; fields.params = '{}'; fields.out = 'out'; fields.timeout_ms = 30000; fields.retryMax = 0; fields.retryBackoff = 'exp' }
+  if (kind === 'reason') { fields.task = ''; fields.input = '{}'; fields.outSchema = '{"type":"string"}'; fields.out = 'out'; fields.timeout_ms = 120000 }
+  if (kind === 'python') { fields.input = '{}'; fields.inputSchema = '{"type":"object"}'; fields.outputSchema = '{"type":"object"}'; fields.code = ''; fields.imports = 'json'; fields.timeout_ms = 30000; fields.memory_limit = 256; fields.out = 'out' }
   if (kind === 'condition') { fields.op = 'contains'; fields.value = '' }
   if (kind === 'approval') fields.question = ''
   if (kind === 'output') fields.target = 'notify'
@@ -381,7 +405,7 @@ export function cloneGraphNewIds(graph: Graph, titleIds: () => string = newId): 
 }
 
 export function searchText(node: Node, botName?: (id: string) => string | undefined) {
-  return [nodeTitle(node, botName), fieldString(node.fields, 'task'), fieldString(node.fields, 'text'), fieldString(node.fields, 'question')]
+  return [nodeTitle(node, botName), fieldString(node.fields, 'task'), fieldString(node.fields, 'text'), fieldString(node.fields, 'question'), fieldString(node.fields, 'tool'), fieldString(node.fields, 'code')]
     .join('\n')
     .toLowerCase()
 }

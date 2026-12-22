@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { isGroup } from '@shared/models'
 import { BotAvatar } from '../../components/Avatar'
 import { Button, ChipChoice, ChoicePicker, IconButton, SegmentedChoice } from '../../components/Controls'
@@ -14,7 +14,7 @@ import { RoutineScheduleFields } from '../routines/RoutineScheduleFields'
 import { errorText, type RoutineScheduleDraft, type RoutineSchedulePreview } from '../routines/routine'
 import { currentZone } from '../routines/time-zones'
 
-export function WorkflowFields({ node, readOnly, onChange }: { node: Node; readOnly: boolean; onChange: (node: Node) => void }) {
+export function WorkflowFields({ node, readOnly, pathMode, onChange }: { node: Node; readOnly: boolean; pathMode?: boolean; onChange: (node: Node) => void }) {
   const tr = useTr()
   const store = useStore()
   const owner = store.workflowDetail?.researchOwner
@@ -22,6 +22,9 @@ export function WorkflowFields({ node, readOnly, onChange }: { node: Node; readO
   const patch = (fields: Node['fields'], schedule?: Node['schedule']) => {
     if (readOnly) return
     onChange({ ...node, fields: { ...node.fields, ...fields }, ...(schedule !== undefined ? { schedule } : {}) })
+  }
+  if (pathMode && node.kind === 'trigger') {
+    return <PathJsonField label="输入 Schema（可选）" value={fieldString(node.fields, 'inputSchema')} readOnly={readOnly} allowEmpty onChange={(text) => patch({ inputSchema: text })} />
   }
   switch (node.kind) {
     case 'trigger':
@@ -38,10 +41,26 @@ export function WorkflowFields({ node, readOnly, onChange }: { node: Node; readO
     case 'agent':
       return <AgentFields owner={owner} node={node} readOnly={readOnly} patch={patch} />
     case 'condition':
+      if (pathMode) {
+        return (
+          <VStack gap={8}>
+            <PathInput label="数据引用" value={fieldString(node.fields, 'on')} placeholder="$s2.out" readOnly={readOnly} onChange={(on) => patch({ on })} />
+            <label className="path-field"><span>运算</span>
+              <select className="workflow-path-input" disabled={readOnly} value={fieldString(node.fields, 'op') || 'empty'} onChange={(event) => patch({ op: event.target.value })}>
+                {['empty', 'eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains'].map((op) => <option key={op} value={op}>{op}</option>)}
+              </select>
+            </label>
+            <PathJsonField label="比较值" value={Object.hasOwn(node.fields, 'value') ? fieldString(node.fields, 'value') : 'true'} readOnly={readOnly} onChange={(text) => patch({ value: text })} />
+            <Text size="caption" tone="secondary">从右侧 Y / N 端口连接两个分支</Text>
+          </VStack>
+        )
+      }
       return <ConditionFields allowRegex={options.regex} node={node} readOnly={readOnly} patch={patch} />
     case 'approval':
+      if (pathMode) return <Area label="审批提示" value={fieldString(node.fields, 'message')} placeholder="确认继续吗？" readOnly={readOnly} onChange={(message) => patch({ message })} />
       return <Area label="Question" value={fieldString(node.fields, 'question')} placeholder="Approve this step?" readOnly={readOnly} onChange={(question) => patch({ question })} />
     case 'output':
+      if (pathMode) return <PathInput label="输出来源" value={fieldString(node.fields, 'from')} placeholder="$s3.out" readOnly={readOnly} onChange={(from) => patch({ from })} />
       if (!options.chatOutput) {
         if (node.fields.target && node.fields.target !== 'notify') {
           return readOnly ? <Text size="caption">{fieldString(node.fields, 'target')}</Text>
@@ -50,6 +69,53 @@ export function WorkflowFields({ node, readOnly, onChange }: { node: Node; readO
         return <Text size="callout" tone="secondary">{owner ? '交回复核' : '保存至运行记录'}</Text>
       }
       return <OutputFields node={node} readOnly={readOnly} patch={patch} />
+    case 'tool':
+      return (
+        <VStack gap={8}>
+          <PathInput label="插件动作" value={fieldString(node.fields, 'tool')} placeholder="name@version/action" readOnly={readOnly} onChange={(tool) => patch({ tool })} />
+          <PathJsonField label="参数映射" value={fieldString(node.fields, 'params') || '{}'} readOnly={readOnly} onChange={(text) => patch({ params: text })} />
+          <PathRow>
+            <PathNumberField label="超时 ms" value={node.fields.timeout_ms} readOnly={readOnly} onChange={(timeout_ms) => patch({ timeout_ms })} />
+            <PathNumberField label="重试" value={node.fields.retryMax} readOnly={readOnly} onChange={(retryMax) => patch({ retryMax })} />
+            <label className="path-field"><span>退避</span>
+              <select className="workflow-path-input" disabled={readOnly} value={fieldString(node.fields, 'retryBackoff') || 'exp'} onChange={(event) => patch({ retryBackoff: event.target.value })}>
+                <option value="exp">exp</option><option value="fixed">fixed</option>
+              </select>
+            </label>
+          </PathRow>
+        </VStack>
+      )
+    case 'reason':
+      return (
+        <VStack gap={8}>
+          <Area label="推理任务" value={fieldString(node.fields, 'task')} placeholder="提取 / 判断什么" readOnly={readOnly} onChange={(task) => patch({ task })} />
+          <PathJsonField label="输入映射" value={fieldString(node.fields, 'input') || '{}'} readOnly={readOnly} onChange={(text) => patch({ input: text })} />
+          <PathJsonField label="输出 Schema" value={fieldString(node.fields, 'outSchema') || '{"type":"string"}'} readOnly={readOnly} onChange={(text) => patch({ outSchema: text })} />
+          <PathNumberField label="超时 ms" value={node.fields.timeout_ms} readOnly={readOnly} onChange={(timeout_ms) => patch({ timeout_ms })} />
+        </VStack>
+      )
+    case 'python':
+      return (
+        <VStack gap={8}>
+          <label className="path-field"><span>Python 源码</span>
+            <textarea className="workflow-path-code" readOnly={readOnly} rows={8} spellCheck={false} value={fieldString(node.fields, 'code')} onChange={(event) => patch({ code: event.target.value })} />
+          </label>
+          <PathInput label="允许导入" value={fieldString(node.fields, 'imports') || 'json'} placeholder="json,re,statistics" readOnly={readOnly} onChange={(imports) => patch({ imports })} />
+          <PathRow>
+            <PathNumberField label="超时 ms" value={node.fields.timeout_ms} readOnly={readOnly} onChange={(timeout_ms) => patch({ timeout_ms })} />
+            <PathNumberField label="内存 MiB" value={node.fields.memory_limit} readOnly={readOnly} onChange={(memory_limit) => patch({ memory_limit })} />
+            <span className="workflow-path-lock">禁网 · 禁写</span>
+          </PathRow>
+          <details className="workflow-path-advanced">
+            <summary>输入映射与 Schema</summary>
+            <VStack gap={8}>
+              <PathJsonField label="输入映射" value={fieldString(node.fields, 'input') || '{}'} readOnly={readOnly} onChange={(text) => patch({ input: text })} />
+              <PathJsonField label="输入 Schema" value={fieldString(node.fields, 'inputSchema') || '{"type":"object"}'} readOnly={readOnly} onChange={(text) => patch({ inputSchema: text })} />
+              <PathJsonField label="输出 Schema" value={fieldString(node.fields, 'outputSchema') || '{"type":"object"}'} readOnly={readOnly} onChange={(text) => patch({ outputSchema: text })} />
+            </VStack>
+          </details>
+        </VStack>
+      )
     case 'text':
       return <Area label="Text" value={fieldString(node.fields, 'text')} readOnly={readOnly} onChange={(text) => patch({ text })} />
     case 'note':
@@ -304,5 +370,43 @@ function OutputFields({ node, readOnly, patch }: { readOnly: boolean; node: Node
           options={bots.map((item) => ({ id: item.id, label: item.name }))} onChange={(botId) => patch({ botId })} />
       ) : null}
     </VStack>
+  )
+}
+
+
+function PathInput({ label, value, placeholder, readOnly, onChange }: { label: string; value: string; placeholder?: string; readOnly: boolean; onChange: (value: string) => void }) {
+  return <label className="path-field"><span>{label}</span><input className="workflow-path-input" placeholder={placeholder} disabled={readOnly} value={value} onChange={(event) => onChange(event.target.value)} /></label>
+}
+
+function PathNumberField({ label, value, readOnly, onChange }: { label: string; value: unknown; readOnly: boolean; onChange: (value: number) => void }) {
+  const number = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value)) ? Number(value) : ''
+  return <label className="path-field"><span>{label}</span><input className="workflow-path-input" type="number" disabled={readOnly} value={number} onChange={(event) => onChange(Number(event.target.value))} /></label>
+}
+
+function PathRow({ children }: { children: ReactNode }) {
+  return <div className="workflow-path-row">{children}</div>
+}
+
+function PathJsonField({ label, value, readOnly, allowEmpty, onChange }: { label: string; value: string; readOnly: boolean; allowEmpty?: boolean; onChange: (text: string) => void }) {
+  const [text, setText] = useState(value)
+  const [error, setError] = useState<string | null>(null)
+  useEffect(() => { setText(value); setError(null) }, [value])
+  return (
+    <label className={`path-field json-field${error ? ' invalid' : ''}`}>
+      <span>{label}</span>
+      <textarea className="workflow-path-json" readOnly={readOnly} rows={3} spellCheck={false} value={text} onChange={(event) => {
+        const next = event.target.value
+        setText(next)
+        if (!next.trim() && allowEmpty) { setError(null); onChange(''); return }
+        try {
+          JSON.parse(next)
+          setError(null)
+          onChange(next)
+        } catch (cause) {
+          setError(cause instanceof Error ? cause.message : 'JSON 格式无效')
+        }
+      }} />
+      {error ? <Text size="caption" tone="danger">{error}</Text> : null}
+    </label>
   )
 }

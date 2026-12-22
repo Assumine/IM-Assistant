@@ -102,6 +102,7 @@ export interface PathPluginVersion {
 export interface PathRun extends PathRunSummary {
   input?: unknown
   result?: unknown
+  path?: PathDefinition
   versions: Record<string, PathPluginVersion>
   steps: PathRunStep[]
 }
@@ -118,6 +119,9 @@ export interface PathPreflight {
 }
 
 export const fetchPaths = (client: HostClient) => client.call<PathsSnapshot>('paths')
+
+export const fetchPathRuns = (client: HostClient, id: string) =>
+  client.call<{ runs: PathRunSummary[] }>('pathRuns', { id })
 
 export const savePath = (client: HostClient, draft: PathDraft) =>
   client.call<{ path: PathDefinition }>('savePath', draft)

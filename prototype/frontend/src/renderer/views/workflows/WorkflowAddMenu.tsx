@@ -29,13 +29,37 @@ const GROUPS: { label: string; kinds: { kind: NodeKind; title: string; icon: str
   },
 ]
 
-export function WorkflowAddMenu({ open, point, side, anchor, at, link, onAdd, onClose }: {
+const PATH_GROUPS: { label: string; kinds: { kind: NodeKind; title: string; icon: string }[] }[] = [
+  {
+    label: '入口',
+    kinds: [{ kind: 'trigger', title: '触发', icon: 'bolt' }],
+  },
+  {
+    label: '执行',
+    kinds: [
+      { kind: 'tool', title: '插件工具', icon: 'shippingbox' },
+      { kind: 'reason', title: '模型推理', icon: 'person.fill' },
+      { kind: 'python', title: 'Python 校验', icon: 'chevron.left.forwardslash.chevron.right' },
+      { kind: 'approval', title: '人工审批', icon: 'person.crop.circle.badge.checkmark' },
+    ],
+  },
+  {
+    label: '流程',
+    kinds: [
+      { kind: 'condition', title: '条件分支', icon: 'arrow.triangle.branch' },
+      { kind: 'output', title: '输出', icon: 'paperplane' },
+    ],
+  },
+]
+
+export function WorkflowAddMenu({ open, point, side, anchor, at, link, pathMode, onAdd, onClose }: {
   open?: boolean
   point?: { x: number; y: number } | null
   side?: 'leading' | 'trailing'
   anchor?: RefObject<HTMLElement | null>
   at?: Point | null
   link?: { from: string; branch?: Branch | null; at: Point } | null
+  pathMode?: boolean
   onAdd: (kind: NodeKind, at: Point, link?: { from: string; branch?: Branch | null }) => void
   onClose: () => void
 }) {
@@ -45,7 +69,7 @@ export function WorkflowAddMenu({ open, point, side, anchor, at, link, onAdd, on
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
   const needle = query.trim().toLowerCase()
-  const groups = GROUPS.map((group) => ({
+  const groups = (pathMode ? PATH_GROUPS : GROUPS).map((group) => ({
     ...group,
     kinds: group.kinds.filter((item) => !needle || tr(item.title).toLowerCase().includes(needle) || item.title.toLowerCase().includes(needle)),
   })).filter((group) => group.kinds.length > 0)

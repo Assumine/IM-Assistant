@@ -1231,6 +1231,8 @@ export class LocalHost {
         const { id, ...payload } = b
         return this.request(`/paths/${encodeURIComponent(String(id))}/${method === 'preflightPath' ? 'preflight' : 'runs'}`, 'POST', payload)
       }
+      case 'pathRuns':
+        return this.request(`/paths/${encodeURIComponent(str('id'))}/runs`)
       case 'pathRun':
         return this.request(`/path-runs/${encodeURIComponent(str('id'))}`)
       case 'pathRunAction':

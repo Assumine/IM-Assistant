@@ -44,6 +44,9 @@ if ($production.webSearchPublicDns -eq $true) {
 if ($production.webSearchDirectFetch -eq $true) {
     $env:IM_WEB_SEARCH_DIRECT_FETCH = '1'
 }
+if ($production.pythonRuntime) {
+    $env:IM_PLUGIN_PYTHON_RUNTIME = [string]$production.pythonRuntime
+}
 $arguments = @(
     (Join-Path $backendRoot 'server.py'),
     '--host', [string]$production.host,

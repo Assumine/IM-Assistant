@@ -1,7 +1,7 @@
 // Pure edits the canvas applies to a graph. Saving and undo stay with the view.
 
 import { SNAP, snap } from './camera.ts'
-import { connectionProblem, edgeId, makeNode, newId, nodeBox, type Branch, type Graph, type Node, type NodeKind, type Point, type Stroke } from './workflow.ts'
+import { connectionProblem, edgeId, makeNode, newId, nodeBox, type Branch, type Fields, type Graph, type Node, type NodeKind, type Point, type Stroke } from './workflow.ts'
 
 /** Room above a card for its kind label, so the label does not sit on the card above. */
 const LABEL_CLEARANCE = 28
@@ -38,10 +38,12 @@ export function deleteSelection(graph: Graph, nodeIds: Set<string>, edgeIds: Set
   }
 }
 
-export function addConnection(graph: Graph, from: string, to: string, branch?: Branch | null): { graph: Graph; error: string | null } {
-  const error = connectionProblem(graph, from, to, branch)
+export function addConnection(graph: Graph, from: string, to: string, branch?: Branch | null, replace = false): { graph: Graph; error: string | null } {
+  const source = graph.nodes.find((node) => node.id === from)
+  const base = replace && source && source.kind !== 'condition' ? { ...graph, edges: graph.edges.filter((edge) => edge.from !== from) } : replace && source?.kind === 'condition' && branch ? { ...graph, edges: graph.edges.filter((edge) => !(edge.from === from && edge.branch === branch)) } : graph
+  const error = connectionProblem(base, from, to, branch)
   if (error) return { graph, error }
-  return { graph: { ...graph, edges: [...graph.edges, { id: edgeId(from, to, branch), from, to, type: 'text', branch: branch ?? null }] }, error: null }
+  return { graph: { ...base, edges: [...base.edges, { id: edgeId(from, to, branch), from, to, type: 'text', branch: branch ?? null }] }, error: null }
 }
 
 /**
@@ -83,11 +85,12 @@ export function spreadOverlaps(graph: Graph, heights: Map<string, number>): Grap
   }
 }
 
-export function addNode(graph: Graph, kind: NodeKind, at: Point, link?: { from: string; branch?: Branch | null }): Graph {
-  const node = makeNode(kind, { x: snap(at.x), y: snap(at.y) })
+export function addNode(graph: Graph, kind: NodeKind, at: Point, link?: { from: string; branch?: Branch | null }, fields?: Fields, replaceLink = false, id?: string): Graph {
+  const node = makeNode(kind, { x: snap(at.x), y: snap(at.y) }, id)
+  if (fields) node.fields = { ...node.fields, ...fields }
   let next: Graph = { ...graph, nodes: [...graph.nodes, node] }
   if (!link) return next
-  const connected = addConnection(next, link.from, node.id, link.branch)
+  const connected = addConnection(next, link.from, node.id, link.branch, replaceLink)
   return connected.error ? next : connected.graph
 }
 

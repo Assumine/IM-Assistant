@@ -1,16 +1,25 @@
 import { useRef, useState } from 'react'
 import { Button, IconButton, Switch } from '../../components/Controls'
 import { Icon } from '../../components/Icon'
-import { AnchoredMenu, type MenuItem } from '../../components/Overlay'
+import { AnchoredMenu } from '../../components/Overlay'
 import { HStack } from '../../components/Stack'
 import { Text } from '../../components/Text'
 import { useTr } from '../../lib/use-language'
 import { ResearchRunButton } from './ResearchRun'
 import { WorkflowTip } from './WorkflowTip'
 import { WorkflowTitleMenu } from './WorkflowTitleMenu'
-import { progressOf, runClock, runWhen, type Graph, type RunSummary, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { progressOf, runWhen, type Graph, type RunSummary, type WorkflowStep, type WorkflowVersion } from './workflow'
 
-export function WorkflowHud({ title, researchRunId, researchState, enabled, graph, steps, live, starting, runs, hasMore, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onRunOpen, onOlder, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onShowHistory }: {
+export interface WorkflowPathHud {
+  bindBot: string
+  bots: { id: string; name: string }[]
+  dirty: boolean
+  saving: boolean
+  onBindBot: (id: string) => void
+  onSave: () => void
+}
+
+export function WorkflowHud({ title, researchRunId, researchState, enabled, graph, steps, live, starting, runs, followLive, viewing, versions, previewId, previewLabel, pinned, notice, scripted, canUndo, canRedo, path, historyOpen, onUndo, onRedo, onRename, onDuplicate, onDelete, onPin, onEnabled, onRun, onStop, onLatest, onLoadVersions, onPreview, onShowCurrent, onRestore, onScript, onToggleHistory }: {
   researchRunId?: string
   researchState?: string
   title: string
@@ -20,7 +29,6 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
   live: boolean
   starting: boolean
   runs: RunSummary[]
-  hasMore: boolean
   followLive: boolean
   viewing: RunSummary | null
   versions: WorkflowVersion[]
@@ -31,6 +39,8 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
   scripted: boolean
   canUndo: boolean
   canRedo: boolean
+  path?: WorkflowPathHud
+  historyOpen?: boolean
   onUndo: () => void
   onRedo: () => void
   onRename: () => void
@@ -41,55 +51,60 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
   onRun: () => void
   onStop: () => void
   onLatest: () => void
-  onRunOpen: (id: string) => void
-  onOlder: () => void
   onLoadVersions: () => void
   onPreview: (version: WorkflowVersion) => void
   onShowCurrent: () => void
   onRestore: () => void
   onScript?: () => void
-  onShowHistory: () => void
+  onToggleHistory: () => void
 }) {
-  const historyButton = useRef<HTMLButtonElement>(null)
-  const [historyOpen, setHistoryOpen] = useState(false)
   const tr = useTr()
   const progress = graph ? progressOf(graph, steps) : null
-  const history = (): MenuItem[] => [
-    { title: 'Latest results', detail: researchState, selected: followLive, action: onLatest },
-    ...runs.map((run) => ({
-      title: tr('Run {number}').replaceAll('{number}', String(run.number)),
-      verbatim: true,
-      detail: runDetail(run, tr),
-      detailBeside: true,
-      selected: viewing?.id === run.id,
-      action: () => onRunOpen(run.id),
-    })),
-    ...(hasMore ? [{ title: 'Show older runs', keepsOpen: true, action: onOlder }] : []),
-  ]
+  const historyCount = runs.length
   return (
     <div className="workflow-hud">
       <HStack gap={8}>
-        {title ? <IconButton title="Undo" icon="arrow.uturn.backward" disabled={!canUndo} onClick={onUndo} /> : null}
-        {title ? <IconButton title="Redo" icon="arrow.uturn.forward" disabled={!canRedo} onClick={onRedo} /> : null}
+        {title && !path ? <IconButton title="Undo" icon="arrow.uturn.backward" disabled={!canUndo} onClick={onUndo} /> : null}
+        {title && !path ? <IconButton title="Redo" icon="arrow.uturn.forward" disabled={!canRedo} onClick={onRedo} /> : null}
         {title ? (
           <span className="workflow-title-wrap">
-            <WorkflowTitleMenu
-              title={title}
-              versions={versions}
-              previewId={previewId}
-              pinned={pinned}
-              onRename={onRename}
-              onDuplicate={onDuplicate}
-              onDelete={onDelete}
-              onPin={onPin}
-              onLoadVersions={onLoadVersions}
-              onPreview={onPreview}
-              onShowCurrent={onShowCurrent}
-            />
+            {path ? (
+              <PathTitleMenu title={title} onRename={onRename} onDelete={onDelete} />
+            ) : (
+              <WorkflowTitleMenu
+                title={title}
+                versions={versions}
+                previewId={previewId}
+                pinned={pinned}
+                onRename={onRename}
+                onDuplicate={onDuplicate}
+                onDelete={onDelete}
+                onPin={onPin}
+                onLoadVersions={onLoadVersions}
+                onPreview={onPreview}
+                onShowCurrent={onShowCurrent}
+              />
+            )}
           </span>
         ) : null}
-        {title && !previewLabel ? <Switch className="workflow-enabled" on={enabled} label="Enabled" onChange={onEnabled} /> : null}
-        {title && !previewLabel && onScript ? (
+        {path ? (
+          <>
+            <label className="workflow-path-bind">
+              <Text size="caption" tone="secondary">绑定</Text>
+              <select value={path.bindBot} onChange={(event) => path.onBindBot(event.target.value)} aria-label="绑定 Bot">
+                {path.bots.length === 0 ? <option value={path.bindBot}>{path.bindBot || '选择 Bot'}</option> : null}
+                {path.bots.map((bot) => <option key={bot.id} value={bot.id}>{bot.name}</option>)}
+              </select>
+            </label>
+            {path.dirty || path.saving ? (
+              <Button className="workflow-path-save" disabled={path.saving} onClick={path.onSave}>
+                {path.saving ? '保存中…' : '保存路径'}
+              </Button>
+            ) : null}
+          </>
+        ) : null}
+        {title && !path && !previewLabel ? <Switch className="workflow-enabled" on={enabled} label="Enabled" onChange={onEnabled} /> : null}
+        {title && !path && !previewLabel && onScript ? (
           <WorkflowTip label="Script" below>
             <IconButton className="workflow-script-button" title="Script" systemTip={false} icon="chevron.left.forwardslash.chevron.right" size={34} iconSize={22} onClick={onScript} />
           </WorkflowTip>
@@ -104,8 +119,8 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
         {viewing && !followLive ? (
           <span className="workflow-viewing">
             <Icon name="clock" size={14} />
-            <span>{tr('Run {number}').replaceAll('{number}', String(viewing.number))}</span>
-            <span className="workflow-viewing-time">v{viewing.revision} · {runWhenLabel(viewing.startedAt, tr)}</span>
+            <span>{runLabel(viewing, tr)}</span>
+            <span className="workflow-viewing-time">{viewing.kind === 'path' ? runWhenLabel(viewing.startedAt, tr) : `v${viewing.revision} · ${runWhenLabel(viewing.startedAt, tr)}`}</span>
             <WorkflowTip label="Latest results" below>
               <IconButton title="Latest results" systemTip={false} icon="xmark" size={22} onClick={onLatest} />
             </WorkflowTip>
@@ -113,19 +128,18 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
         ) : null}
         {title ? (
           <WorkflowTip label="History" below>
-            <button ref={historyButton} type="button" className="workflow-history" aria-label={tr('History')} aria-expanded={historyOpen} onClick={() => { if (!historyOpen) onShowHistory(); setHistoryOpen(!historyOpen) }}>
+            <button type="button" className={`workflow-history${historyOpen ? ' selected' : ''}`} aria-label={tr('History')} aria-expanded={!!historyOpen} onClick={onToggleHistory}>
               <Icon name="clock" size={14} />
               <span className="workflow-hud-label">{tr('History')}</span>
-              <span className="workflow-history-count">{runs.length}</span>
+              <span className="workflow-history-count">{historyCount}</span>
             </button>
           </WorkflowTip>
         ) : null}
-        <AnchoredMenu open={historyOpen} onClose={() => setHistoryOpen(false)} anchor={historyButton} items={history} />
         {title && !previewLabel && (!viewing || live) ? (
           <WorkflowTip label={live ? 'Stop' : 'Run workflow'} below>
             <Button className="workflow-run-now" label={live ? 'Stop' : 'Run workflow'} onClick={live ? onStop : onRun}
               disabled={starting || (!live && !enabled)}>
-              {live ? tr('Stop') : <><Icon name="play.fill" size={12} /><span className="workflow-hud-label">{tr('Run workflow')}</span></>}
+              {live ? tr('Stop') : <><Icon name="play.fill" size={12} /><span className="workflow-hud-label">{path ? '运行路径' : tr('Run workflow')}</span></>}
             </Button>
           </WorkflowTip>
         ) : null}
@@ -151,14 +165,30 @@ export function WorkflowHud({ title, researchRunId, researchState, enabled, grap
   )
 }
 
+function PathTitleMenu({ title, onRename, onDelete }: { title: string; onRename: () => void; onDelete: () => void }) {
+  const button = useRef<HTMLButtonElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <>
+      <button ref={button} type="button" className="workflow-title" aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        <Text weight="medium" truncate>{title}</Text>
+        <Icon name="chevron.down" size={11} weight="semibold" color="var(--secondary)" />
+      </button>
+      <AnchoredMenu open={open} onClose={() => setOpen(false)} anchor={button} items={() => [
+        { title: '重命名路径', icon: 'pencil', action: () => { setOpen(false); onRename() } },
+        { title: '删除路径', icon: 'trash', destructive: true, action: () => { setOpen(false); onDelete() } },
+      ]} />
+    </>
+  )
+}
+
+function runLabel(run: RunSummary, tr: (text: string) => string) {
+  if (run.kind === 'path') return `运行 ${run.id.slice(0, 8)}`
+  return tr('Run {number}').replaceAll('{number}', String(run.number))
+}
+
 function runWhenLabel(startedAt: number, tr: (text: string) => string) {
   const started = new Date(startedAt)
   const time = started.toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
   return started.toDateString() === new Date().toDateString() ? tr('Today {time}').replaceAll('{time}', time) : runWhen(startedAt)
-}
-
-function runDetail(run: RunSummary, tr: (text: string) => string) {
-  const seconds = Math.max(0, (run.endedAt ?? Date.now()) - run.startedAt) / 1000
-  const duration = seconds < 60 ? tr('{seconds} s').replaceAll('{seconds}', seconds.toFixed(3)) : runClock(run.startedAt, run.endedAt)
-  return `v${run.revision} · ${runWhenLabel(run.startedAt, tr)} · ${duration}`
 }

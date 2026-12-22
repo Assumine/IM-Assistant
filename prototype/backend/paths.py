@@ -22,6 +22,7 @@ ROUTES = [
     ("POST", r"/api/paths", "save"),
     ("DELETE", r"/api/paths/([\w-]+)", "delete"),
     ("POST", r"/api/paths/([\w-]+)/(preflight|runs)", "start"),
+    ("GET", r"/api/paths/([\w-]+)/runs", "runs"),
     ("GET", r"/api/path-runs/([\w-]+)", "get"),
     ("POST", r"/api/path-runs/([\w-]+)/(retry|decision|stop)", "action"),
 ]
@@ -75,6 +76,10 @@ def receipt(run):
         # Polls only need progress. A settled response includes the typed inputs and outputs.
         view.pop("input", None)
         view["steps"] = [{k: v for k, v in step.items() if k != "output"} for step in run["steps"]]
+    else:
+        snapshot = run.get("_path")
+        if isinstance(snapshot, dict):
+            view["path"] = {k: v for k, v in snapshot.items() if not k.startswith("_")}
     return {"run": view}
 
 
@@ -204,6 +209,16 @@ class Paths:
                                    (key,)).fetchone(), "请先停止运行", 409)
             require(db.execute("DELETE FROM paths WHERE id=?", (key,)).rowcount, "路径不存在", 404)
         return {"ok": True}
+
+    def runs(self, key, payload):
+        with self.ws.transaction() as db:
+            self.context(db)
+            found = db.execute("SELECT 1 FROM paths WHERE id=?", (key,)).fetchone() or db.execute(
+                "SELECT 1 FROM path_runs WHERE path_id=? LIMIT 1", (key,)).fetchone()
+            require(found, "路径不存在", 404)
+            rows = [json.loads(row[0]) for row in db.execute(
+                "SELECT summary FROM path_runs WHERE path_id=? ORDER BY rowid DESC", (key,))]
+        return {"runs": rows}
 
     def get(self, key, payload, *, actor=None):
         with self.ws.transaction() as db:

@@ -20,7 +20,8 @@ import { edgePath } from './edges'
 import { addConnection, addNode, addStroke, deleteSelection, duplicateNodes, eraseStrokes, moveNodes, nudgeNodes, replaceNode, spreadOverlaps } from './edit'
 import { keyAction, type Tool } from './keys'
 import { chord, WorkflowTip } from './WorkflowTip'
-import { edgeId, newId, nodeBox, ports, resizeLimit, searchText, type Branch, type Graph, type Node, type Point, type WorkflowStep } from './workflow'
+import { edgeId, newId, nodeBox, ports, resizeLimit, searchText, type Branch, type Graph, type Node, type NodeKind, type Point, type WorkflowStep } from './workflow'
+import { defaultPathNodeFields, nextPathNodeId } from './path-canvas'
 import './workflows.css'
 
 type Phase = 'begin' | 'change' | 'end' | 'text'
@@ -34,11 +35,12 @@ interface MenuAt {
   link?: { from: string; branch?: Branch | null }
 }
 
-export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, steps, now, onEdit, onUndo, onRedo, onRun, onRunFrom, onRunStep, onRetry, onDecide, onStopStep, onChrome }: {
+export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, pathMode, ready, steps, now, onEdit, onUndo, onRedo, onRun, onRunFrom, onRunStep, onRetry, onDecide, onStopStep, onChrome }: {
   workflowId: string
   graph: Graph
   readOnly: boolean
   scripted?: boolean
+  pathMode?: boolean
   ready: boolean
   steps: Map<string, WorkflowStep>
   now: number
@@ -161,7 +163,10 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
     if (!action) return
     event.preventDefault()
     if (readOnly && action.type !== 'zoom' && action.type !== 'fit' && action.type !== 'search' && action.type !== 'tool' && action.type !== 'chrome') return
-    if (action.type === 'tool') setTool(action.tool)
+    if (action.type === 'tool') {
+      if (pathMode && ['pen', 'marker', 'eraser', 'note', 'shape', 'text'].includes(action.tool)) return
+      setTool(action.tool)
+    }
     if (action.type === 'search') { reveal(); setQuery('') }
     if (action.type === 'chrome') toggleChrome()
     if (action.type === 'zoom') zoom(action.direction)
@@ -223,11 +228,13 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
     if (cut) commit(deleteSelection(graph, selected, new Set()))
   }
   function duplicate() {
+    if (pathMode) return
     const next = duplicateNodes(graph, selected)
     commit(next.graph)
     setSelected(new Set(next.ids))
   }
   async function paste() {
+    if (pathMode) return
     const clip = await pasteClip()
     if (!clip || readOnly) return
     const map = new Map(clip.nodes.map((node) => [node.id, newId()]))
@@ -275,16 +282,16 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
       gesture.current = { kind: 'pan', x: event.clientX, y: event.clientY }
       return
     }
-    if (!readOnly && (tool === 'pen' || tool === 'marker')) {
+    if (!readOnly && !pathMode && (tool === 'pen' || tool === 'marker')) {
       const width = (tool === 'pen' ? 2.5 : 14) / camera.scale
       gesture.current = { kind: 'draw', id: newId(), brush: tool, width, points: [point], moved: false }
       return
     }
-    if (!readOnly && tool === 'eraser') {
+    if (!readOnly && !pathMode && tool === 'eraser') {
       gesture.current = { kind: 'erase', moved: false }
       return
     }
-    if (!readOnly && (tool === 'note' || tool === 'shape' || tool === 'text')) {
+    if (!readOnly && !pathMode && (tool === 'note' || tool === 'shape' || tool === 'text')) {
       commit(addNode(graph, tool, point))
       setTool('select')
       return
@@ -365,7 +372,7 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
       const hit = document.elementFromPoint(event.clientX, event.clientY)?.closest('[data-port="in"]') as HTMLElement | null
       const to = hit?.dataset.node
       if (to) {
-        const result = addConnection(graph, current.from, to, current.branch)
+        const result = addConnection(graph, current.from, to, current.branch, pathMode)
         if (result.error) setHint(result.error)
         else commit(result.graph)
       } else if (!targetInsideChrome(event) && !scripted) {
@@ -400,9 +407,9 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
   }
 
   const onNode = (node: Node) => publish(replaceNode(graphRef.current, node.id, () => node), 'text')
-  const place = (kind: 'trigger' | 'prompt' | 'agent' | 'condition' | 'approval' | 'output' | 'text' | 'note' | 'shape', at: Point, link?: { from: string; branch?: Branch | null }) => {
+  const place = (kind: NodeKind, at: Point, link?: { from: string; branch?: Branch | null }) => {
     if (readOnly || scripted) return
-    commit(addNode(graph, kind, at, link))
+    commit(addNode(graph, kind, at, link, pathMode ? defaultPathNodeFields(kind) : undefined, pathMode, pathMode ? nextPathNodeId(graph) : undefined))
     setMenu(null)
   }
 
@@ -431,6 +438,7 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
           selected={selected}
           steps={steps}
           readOnly={readOnly}
+          pathMode={pathMode}
           now={now}
           onEdit={onNode}
           onRunFrom={onRunFrom}
@@ -494,6 +502,7 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
           searching={query !== null}
           onSearch={() => setQuery((value) => value === null ? '' : null)}
           onAdd={scripted ? undefined : (kind) => place(kind, center())}
+          pathMode={pathMode}
         />
       ) : null}
       {chrome && !folded ? <WorkflowZoom scale={camera.scale} onZoom={zoom} onFit={fit} minimap={minimap} onMinimap={() => setMinimap((open) => !open)} onFold={() => setFolded(true)} /> : null}
@@ -506,7 +515,7 @@ export function WorkflowCanvas({ workflowId, graph, readOnly, scripted, ready, s
           </Button>
         </div>
       ) : null}
-      <WorkflowAddMenu point={menu ? { x: menu.x, y: menu.y } : null} side={menu?.side} at={menu?.at} link={menu?.link ? { ...menu.link, at: menu.at } : null} onAdd={place} onClose={() => setMenu(null)} />
+      <WorkflowAddMenu point={menu ? { x: menu.x, y: menu.y } : null} side={menu?.side} at={menu?.at} link={menu?.link ? { ...menu.link, at: menu.at } : null} pathMode={pathMode} onAdd={place} onClose={() => setMenu(null)} />
       <AnchoredMenu open={canvasMenu !== null} point={canvasMenu} items={canvasItems} onClose={() => setCanvasMenu(null)} />
     </div>
   )

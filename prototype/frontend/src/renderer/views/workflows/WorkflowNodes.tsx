@@ -13,6 +13,9 @@ const KIND: Record<string, { title: string; icon: string }> = {
   trigger: { title: 'Trigger', icon: 'bolt' },
   prompt: { title: 'Prompt', icon: 'text.bubble' },
   agent: { title: 'Agent', icon: 'person.fill' },
+  tool: { title: '插件工具', icon: 'shippingbox' },
+  reason: { title: '模型推理', icon: 'person.fill' },
+  python: { title: 'Python 校验', icon: 'chevron.left.forwardslash.chevron.right' },
   condition: { title: 'Condition', icon: 'arrow.triangle.branch' },
   approval: { title: 'Approval', icon: 'person.crop.circle.badge.checkmark' },
   output: { title: 'Output', icon: 'paperplane' },
@@ -21,11 +24,12 @@ const KIND: Record<string, { title: string; icon: string }> = {
   shape: { title: 'Shape', icon: 'circle' },
 }
 
-export function WorkflowNodes({ graph, selected, steps, readOnly, now, onEdit, onRunFrom, onRunStep, onRetry, onDecide, onStopStep, onCopy, onLock, onDelete, onHeight }: {
+export function WorkflowNodes({ graph, selected, steps, readOnly, pathMode, now, onEdit, onRunFrom, onRunStep, onRetry, onDecide, onStopStep, onCopy, onLock, onDelete, onHeight }: {
   graph: Graph
   selected: Set<string>
   steps: Map<string, WorkflowStep>
   readOnly: boolean
+  pathMode?: boolean
   now: number
   onEdit: (node: Node) => void
   onRunFrom: (nodeId: string) => void
@@ -53,8 +57,9 @@ export function WorkflowNodes({ graph, selected, steps, readOnly, now, onEdit, o
         return (
           <article
             key={node.id}
-            className={`workflow-node kind-${node.kind} ${selected.has(node.id) ? 'selected' : ''} ${tone ? `tone-${tone}` : ''}`}
+            className={`workflow-node kind-${node.kind} ${selected.has(node.id) ? 'selected' : ''} ${tone ? `tone-${tone}` : ''} ${step ? `status-${step.status}` : ''}`}
             data-node={node.id}
+            data-status={step?.status ?? undefined}
             style={{ transform: `translate(${node.at.x}px, ${node.at.y}px)`, width: node.size?.width, height: fixedHeight(node) }}
             ref={(el) => { if (el && el.offsetHeight) onHeight(node.id, el.offsetHeight) }}
           >
@@ -69,13 +74,14 @@ export function WorkflowNodes({ graph, selected, steps, readOnly, now, onEdit, o
               {mine != null ? <Text size="caption" weight="semibold" mono>{mine}</Text> : null}
               <Icon name={kind?.icon ?? 'circle'} size={12} />
               <Text size="caption" weight="semibold">{tr(kind?.title ?? node.kind)}</Text>
+              {step ? <span className={`workflow-status-badge tone-${statusTone(step.status)}`}>{statusText(step.status)}</span> : null}
               {parents ? <Text className="workflow-parent" size="caption" mono tone="tertiary">{parents}</Text> : null}
             </div>
-            <WorkflowFields node={node} readOnly={readOnly || node.locked} onChange={onEdit} />
+            <WorkflowFields node={node} readOnly={readOnly || node.locked} pathMode={pathMode} onChange={onEdit} />
             <StepResult kind={node.kind} step={step} now={now} onRetry={onRetry} onDecide={onDecide} onStop={onStopStep} />
             {node.kind === 'trigger' && !readOnly ? (
               <Button className="workflow-run" onClick={() => onRunFrom(node.id)}>
-                <span>{tr('Run workflow')}</span>
+                <span>{pathMode ? '运行路径' : tr('Run workflow')}</span>
                 <Icon name="play.fill" size={12} />
               </Button>
             ) : null}
@@ -175,6 +181,7 @@ function StepResult({ kind, step, now, onRetry, onDecide, onStop }: {
     return (
       <VStack gap={4} className="workflow-result">
         <Text size="caption" tone="danger">{step.error || 'Failed'}</Text>
+        {step.failureClass ? <Text size="caption" tone="secondary">失败分类 · {step.failureClass}</Text> : null}
         {kind !== 'approval' && <Button kind="secondary" onClick={() => onRetry(step.id)}>Retry</Button>}
       </VStack>
     )
@@ -196,8 +203,41 @@ function StepResult({ kind, step, now, onRetry, onDecide, onStop }: {
   if (step.status === 'skipped') return <Text size="caption" tone="secondary">{tr('Skipped')}</Text>
   if (step.status === 'stopped') return <Text size="caption" tone="secondary">{tr('Stopped')}</Text>
   if (step.output && kind === 'output') return <OutputDone text={step.output} />
-  if (step.output) return <Text size="caption" lines={4}>{step.output}</Text>
+  if (step.summary || step.output) {
+    return (
+      <VStack gap={4} className="workflow-result">
+        <Text size="caption" lines={4}>{step.summary || step.output}</Text>
+        {step.elapsedMs != null ? <Text size="caption" tone="tertiary">{step.elapsedMs} ms · 第 {step.attempt} 次</Text> : null}
+        {step.output && step.output !== step.summary ? (
+          <details className="workflow-step-output">
+            <summary>{tr('View output')}</summary>
+            <pre>{step.output}</pre>
+          </details>
+        ) : null}
+      </VStack>
+    )
+  }
   return null
+}
+
+function statusTone(status: string): 'text' | 'added' | 'danger' | 'attention' | 'secondary' {
+  if (status === 'done') return 'added'
+  if (status === 'failed') return 'danger'
+  if (status === 'approval') return 'attention'
+  if (status === 'running') return 'text'
+  return 'secondary'
+}
+
+function statusText(status: string): string {
+  switch (status) {
+    case 'done': return '完成'
+    case 'failed': return '失败'
+    case 'approval': return '待审批'
+    case 'running': return '运行中'
+    case 'stopped': return '已停止'
+    case 'skipped': return '跳过'
+    default: return status
+  }
 }
 
 function OutputDone({ text }: { text: string }) {

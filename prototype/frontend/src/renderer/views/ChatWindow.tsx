@@ -390,6 +390,11 @@ function ChatSplitView() {
     setWorkflowsOf(computerId)
     setWorkflowFocus({ create: true })
   }
+  const newPath = (computerId: string) => {
+    unfoldWorkflows(computerId)
+    setWorkflowsOf(computerId)
+    setWorkflowFocus({ createPath: true })
+  }
   const openWorkflows = (computerId: string, workflowId?: string) => {
     unfoldWorkflows(computerId)
     setWorkflowsOf(computerId)
@@ -476,7 +481,22 @@ function ChatSplitView() {
   const workflowStore = firstAmong(workflowStores, [workflowsOf ? app.store(workflowsOf) : null, selectedStore, app.local])
   // The header's + on Workflows: the computers listed that take a new workflow, picked from a menu when there are several.
   const workflowHomes = shownStores.filter(canOpenWorkflows)
-  const newWorkflowItems = (): MenuItem[] => workflowHomes.map((s) => ({ title: s.hostName, verbatim: true, icon: computerSymbol(s.computer.device), action: () => newWorkflow(s.computer.id) }))
+  const newWorkflowItems = (): MenuItem[] => {
+    if (workflowHomes.length === 1) {
+      const home = workflowHomes[0]!
+      return [
+        { title: '新建工作流', icon: 'plus', action: () => newWorkflow(home.computer.id) },
+        { title: '新建执行路径', icon: 'arrow.triangle.branch', action: () => newPath(home.computer.id) },
+      ]
+    }
+    return workflowHomes.map((s) => ({
+      title: s.hostName, verbatim: true, icon: computerSymbol(s.computer.device),
+      submenu: [
+        { title: '新建工作流', action: () => newWorkflow(s.computer.id) },
+        { title: '新建执行路径', action: () => newPath(s.computer.id) },
+      ],
+    }))
+  }
   const extensionsStore = (extensionsOf ? app.store(extensionsOf) : null) ?? selectedStore ?? app.local ?? onlineStores[0] ?? null
   const extensionsChoice = computerChoice(onlineStores, extensionsStore?.computer.id, setExtensionsOf)
   // Plugins belong to the app's local host, not whichever computer is showing workflows.
@@ -572,8 +592,8 @@ function ChatSplitView() {
     },
     workflows: {
       title: 'Workflows',
-      add: <IconButton title="New workflow" icon="plus" size={32} className="sidebar-header-action" buttonRef={newButton} menuOpen={workflowHomes.length > 1 ? newMenu : undefined}
-        onClick={() => (workflowHomes.length > 1 ? setNewMenu((o) => !o) : workflowHomes[0] && newWorkflow(workflowHomes[0].computer.id))} disabled={!workflowHomes.length} />,
+      add: <IconButton title="New workflow" icon="plus" size={32} className="sidebar-header-action" buttonRef={newButton} menuOpen={workflowHomes.length > 0 ? newMenu : undefined}
+        onClick={() => setNewMenu((o) => !o)} disabled={!workflowHomes.length} />,
       menu: newWorkflowItems,
       search: { label: 'Search', empty: 'No results', items: () => workflowItems(shownStores, openWorkflows) },
     },

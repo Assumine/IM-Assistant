@@ -1,4 +1,4 @@
-import { useContext, useEffect, useRef, useState } from 'react'
+import { useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Screen } from '@shared/analytics'
 import { Button, IconButton } from '../../components/Controls'
@@ -19,10 +19,14 @@ import { GraphSaver, type FlushResult } from './save'
 import { WorkflowCanvas } from './WorkflowCanvas'
 import { WorkflowHud } from './WorkflowHud'
 import { WorkflowChat } from './WorkflowChat'
+import { WorkflowHistoryPanel } from './WorkflowHistoryPanel'
 import { ChatSidePanel, useSidePanelWidth } from '../chat/ChatSidePanel'
 import type { BotRef } from '../../lib/bot-ref'
 import type { RosterItem } from '../../store/app-model'
-import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, matchesCanvas, mergeRunPage, researchLabel, workflowOptions, type Graph, type RunDetail, type RunPage, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { cloneGraphNewIds, copyTitle, emptyGraph, latestStepByNode, matchesCanvas, mergeRunPage, researchLabel, workflowOptions, type Graph, type RunDetail, type Point, type RunPage, type RunSummary, type WorkflowDetail, type WorkflowStep, type WorkflowVersion } from './workflow'
+import { actOnPathRun, deletePath, fetchPathRun, fetchPathRuns, fetchPaths, preflightPath, savePath, startPathRun, type PathDefinition, type PathDraft, type PathRun, type PathsSnapshot } from './path-api'
+import { freshPathDraft, graphToPathDraft, pathDraftOf, pathRunSteps, pathRunSummary, pathToGraph, samePathContent } from './path-canvas'
+import { checkPathDraft } from './path-validation'
 import './workflows.css'
 
 /** What the canvas keeps beside the chat. */
@@ -31,7 +35,7 @@ const CANVAS_MIN = 320
 type Phase = 'begin' | 'change' | 'end' | 'text'
 
 /** What the page's list asks the canvas for: a workflow to show, or a new one. A new object each time, so asking again counts. */
-export type WorkflowFocus = { id: string } | { create: true }
+export type WorkflowFocus = { id: string } | { create: true } | { createPath: true }
 
 /**
  * One computer's workflow on the canvas. `focus`: what the list asked for, done once (`onFocused` lets it go);
@@ -83,6 +87,26 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const scriptDirty = useRef(false)
   const [source, setSource] = useState<'graph' | 'script'>('graph')
   const [now, setNow] = useState(() => Date.now())
+  const [, setPathSnapshot] = useState<PathsSnapshot | null>(null)
+  const [pathDraft, setPathDraft] = useState<PathDraft | null>(null)
+  const [pathGraph, setPathGraph] = useState<Graph | null>(null)
+  const [pathRuns, setPathRuns] = useState<RunSummary[]>([])
+  const [pathLiveRun, setPathLiveRun] = useState<PathRun | null>(null)
+  const [pathViewedRun, setPathViewedRun] = useState<PathRun | null>(null)
+  const [pathBots, setPathBots] = useState<{ id: string; name: string }[]>([])
+  const [pathDirty, setPathDirty] = useState(false)
+  const [pathSaving, setPathSaving] = useState(false)
+  const [pathError, setPathError] = useState<string | null>(null)
+  const [pathInputOpen, setPathInputOpen] = useState(false)
+  const [pathInput, setPathInput] = useState('{}')
+  const [pathStarting, setPathStarting] = useState(false)
+  const [pathRenaming, setPathRenaming] = useState(false)
+  const [pathName, setPathName] = useState('')
+  const [confirmPathDelete, setConfirmPathDelete] = useState(false)
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyLoading, setHistoryLoading] = useState(false)
+  const pathLayout = useRef<Map<string, Point>>(new Map())
+  const pendingPathStart = useRef<{ key: string; requestId: string } | null>(null)
   const [chrome, setChrome] = useState(true)
   const graphRef = useRef(graph)
   const dirtyRef = useRef(false)
@@ -102,7 +126,8 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const [chatWidth, setChatWidth] = usePref(prefs.detailsPanelWidth)
   const page = useRef<HTMLDivElement>(null)
   const chatPanel = useSidePanelWidth(page, CANVAS_MIN, chatWidth)
-  const chatting = chatOpen && !!selected && store.buildsWorkflowsInThreads
+  const isPath = selected?.startsWith('path:') ?? false
+  const chatting = chatOpen && !!selected && !isPath && store.buildsWorkflowsInThreads
 
   const summary = store.workflows.find((item) => item.id === selected) ?? null
   const options = workflowOptions(store.hello?.workflowFeatures, summary?.researchOwner)
@@ -111,6 +136,14 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   const active = liveRun && matchesCanvas(liveRun, selected, summary?.revision) ? liveRun : null
   const displayedRun = viewed ?? active
   const steps = versionGraph ? [] : historical ? viewed.steps : [...(active?.steps ?? []), ...solo]
+  const pathDisplayedRun = pathViewedRun ?? pathLiveRun
+  const pathHistorical = pathViewedRun !== null
+  const pathSteps = pathDisplayedRun ? pathRunSteps(pathDisplayedRun) : []
+  const pathViewing = pathViewedRun ? (pathRuns.find((run) => run.id === pathViewedRun.id) ?? pathRunSummary(pathViewedRun, 0)) : null
+  const pathLive = !!pathDisplayedRun && (pathDisplayedRun.status === 'running' || pathDisplayedRun.status === 'approval')
+  const pathShown = isPath ? (pathHistorical && pathViewedRun?.path ? pathToGraph(pathViewedRun.path) : (pathGraph ?? emptyGraph())) : shown
+  const canvasSteps = isPath ? pathSteps : steps
+  const pathIssues = useMemo(() => (pathDraft ? checkPathDraft(pathDraft) : []), [pathDraft])
   const review = summary?.runChange?.review
   const phase = displayedRun?.research?.phase ?? (review?.runId === displayedRun?.id ? review?.phase : undefined)
   const reviewing = phase === 'review_pending' || phase === 'reviewing'
@@ -132,7 +165,8 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
   useEffect(() => {
     if (!focus) return
     onFocused()
-    if ('create' in focus) void create()
+    if ('createPath' in focus) setSelected('path:new')
+    else if ('create' in focus) void create()
     else open(focus.id)
   }, [focus])
 
@@ -182,9 +216,13 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     setRunPage({ runs: [], hasMore: false })
     setLiveRun(null)
     runIdRef.current = null
-    if (!selected) {
+    if (!selected || selected.startsWith('path:')) {
       setReady(false)
-      sync(null, false)
+      if (selected?.startsWith('path:')) {
+        saver.current = null
+        graphRef.current = emptyGraph()
+        setGraph(emptyGraph())
+      } else sync(null, false)
       return
     }
     let cancel = false
@@ -225,6 +263,91 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     })()
     return () => { cancel = true }
   }, [selected])
+
+  useEffect(() => {
+    if (!selected?.startsWith('path:')) {
+      setPathDraft(null)
+      setPathGraph(null)
+      setPathRuns([])
+      setPathLiveRun(null)
+      setPathViewedRun(null)
+      setPathError(null)
+      setPathDirty(false)
+      setHistoryOpen(false)
+      return
+    }
+    let cancel = false
+    setHistoryOpen(false)
+    setPathDraft(null)
+    setPathGraph(null)
+    setPathRuns([])
+    setPathLiveRun(null)
+    setPathViewedRun(null)
+    setPathError(null)
+    setPathDirty(false)
+    setNotice(null)
+    void (async () => {
+      try {
+        const client = await store.ready()
+        const [snapshot, state] = await Promise.all([
+          fetchPaths(client),
+          client.call<{ bots: { id: string; name: string }[] }>('prototypeState'),
+        ])
+        if (cancel) return
+        setPathSnapshot(snapshot)
+        setPathBots(state.bots)
+        if (selected === 'path:new') {
+          const draft = freshPathDraft(state.bots[0]?.id ?? '')
+          pathLayout.current = new Map()
+          setPathDraft(draft)
+          setPathGraph(pathToGraph(draft))
+          setPathDirty(true)
+          return
+        }
+        const id = selected.slice(5)
+        const path = snapshot.paths.find((item) => item.id === id)
+        if (!path) {
+          setPathError('路径不存在或已删除')
+          return
+        }
+        pathLayout.current = new Map()
+        setPathDraft(pathDraftOf(path))
+        setPathGraph(pathToGraph(path))
+        setPathDirty(false)
+        const { runs: list } = await fetchPathRuns(client, id)
+        if (cancel) return
+        setPathRuns(list.map((run, index) => pathRunSummary(run, list.length - index)))
+        const active = list.find((run) => run.status === 'running' || run.status === 'approval')
+        if (active) {
+          const { run } = await fetchPathRun(client, active.id)
+          if (!cancel) setPathLiveRun(run)
+        }
+      } catch (error) {
+        if (!cancel) setPathError(error instanceof Error ? error.message : String(error))
+      }
+    })()
+    return () => { cancel = true }
+  }, [selected, store])
+
+  useEffect(() => {
+    if (!selected?.startsWith('path:') || !pathDisplayedRun || pathDisplayedRun.status !== 'running') return
+    let cancel = false
+    const runId = pathDisplayedRun.id
+    const timer = window.setInterval(() => {
+      void (async () => {
+        try {
+          const { run } = await fetchPathRun(await store.ready(), runId)
+          if (cancel) return
+          setPathLiveRun((current) => (current?.id === runId ? run : current))
+          setPathViewedRun((current) => (current?.id === runId ? run : current))
+          setPathRuns((current) => current.map((item) => (item.id === runId ? pathRunSummary(run, item.number) : item)))
+        } catch {
+          // A later tick retries; the run id stays the same.
+        }
+      })()
+    }, 1200)
+    return () => { cancel = true; window.clearInterval(timer) }
+  }, [selected, pathDisplayedRun?.id, pathDisplayedRun?.status, store])
 
   useEffect(() => {
     const detail = store.workflowDetail
@@ -399,74 +522,290 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       setSelected(id)
     })()
   }
+  function openPathRunDialog() {
+    if (!pathDraft) return
+    setPathViewedRun(null)
+    setPathError(null)
+    setPathInputOpen(true)
+  }
+
+  function onPathEdit(next: Graph) {
+    if (!pathDraft || pathViewedRun) return
+    pathLayout.current = new Map(next.nodes.map((node) => [node.id, node.at]))
+    const draft = graphToPathDraft(next, pathDraft)
+    setPathGraph(next)
+    if (!samePathContent(draft, pathDraft)) {
+      setPathDraft(draft)
+      setPathDirty(true)
+      setPathError(null)
+    }
+  }
+
+  async function saveCurrentPath(): Promise<PathDefinition | null> {
+    if (!pathDraft) return null
+    const issues = checkPathDraft(pathDraft)
+    if (issues.length) {
+      setPathError(issues[0]!)
+      setNotice(`路径检查未通过：${issues[0]}${issues.length > 1 ? `（另有 ${issues.length - 1} 项）` : ''}`)
+      return null
+    }
+    setPathSaving(true)
+    try {
+      const client = await store.ready()
+      const { path } = await savePath(client, pathDraft)
+      pathLayout.current = new Map()
+      setPathDraft(pathDraftOf(path))
+      setPathGraph(pathToGraph(path))
+      setPathDirty(false)
+      setPathError(null)
+      setNotice(`已保存 v${path.revision}`)
+      setPathSnapshot((current) => current ? { ...current, paths: [path, ...current.paths.filter((item) => item.id !== path.id)] } : { paths: [path], runs: [] })
+      window.dispatchEvent(new Event('codync:paths-changed'))
+      if (!pathDraft.id) setSelected('path:' + path.id)
+      return path
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setPathError(message)
+      setNotice(message)
+      return null
+    } finally {
+      setPathSaving(false)
+    }
+  }
+
+  async function startPathRunNow() {
+    if (!pathDraft || pathStarting) return
+    let value: unknown = {}
+    if (pathInput.trim()) {
+      try {
+        value = JSON.parse(pathInput)
+      } catch (error) {
+        setPathError(`运行输入不是有效 JSON：${error instanceof Error ? error.message : String(error)}`)
+        return
+      }
+    }
+    setPathStarting(true)
+    try {
+      const client = await store.ready()
+      let pathId = pathDraft.id
+      let revision = pathDraft.revision
+      if (pathDirty || !pathId || revision == null) {
+        const saved = await saveCurrentPath()
+        if (!saved) return
+        pathId = saved.id
+        revision = saved.revision
+      }
+      await preflightPath(client, pathId, revision, value)
+      const key = JSON.stringify([pathId, revision, value])
+      if (pendingPathStart.current?.key !== key) pendingPathStart.current = { key, requestId: crypto.randomUUID() }
+      const { run } = await startPathRun(client, pathId, revision, value, pendingPathStart.current.requestId)
+      pendingPathStart.current = null
+      setPathInputOpen(false)
+      setPathViewedRun(null)
+      setPathLiveRun(run)
+      setPathRuns((current) => [pathRunSummary(run, Math.max(0, ...current.map((item) => item.number)) + 1), ...current.filter((item) => item.id !== run.id)])
+      setPathError(null)
+      setNotice(null)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error)
+      setPathError(message)
+      setNotice(message)
+    } finally {
+      setPathStarting(false)
+    }
+  }
+
+  async function actPath(action: 'retry' | 'stop' | 'decision', payload: Record<string, unknown> = {}) {
+    const run = pathDisplayedRun
+    if (!run) return
+    try {
+      const { run: next } = await actOnPathRun(await store.ready(), run.id, action, payload)
+      setPathLiveRun((current) => (current?.id === next.id ? next : current))
+      setPathViewedRun((current) => (current?.id === next.id ? next : current))
+      setPathRuns((current) => current.map((item) => (item.id === next.id ? pathRunSummary(next, item.number) : item)))
+      setPathError(null)
+    } catch (error) {
+      setPathError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function showPathRun(id: string) {
+    try {
+      const { run } = await fetchPathRun(await store.ready(), id)
+      if (!selection.current?.startsWith('path:')) return
+      setPathViewedRun(run)
+      setPathError(null)
+    } catch (error) {
+      setPathError(error instanceof Error ? error.message : String(error))
+    }
+  }
+
+  async function loadAllHistory(target: string) {
+    setHistoryLoading(true)
+    try {
+      const client = await store.ready()
+      if (target.startsWith('path:')) {
+        const { runs: list } = await fetchPathRuns(client, target.slice(5))
+        if (selection.current === target) setPathRuns(list.map((run, index) => pathRunSummary(run, list.length - index)))
+        return
+      }
+      let page = await workflowRuns(client, target, 100)
+      let all = [...page.runs]
+      let hasMore = page.hasMore
+      let guard = 0
+      while (hasMore && all.length < 1000 && guard < 20) {
+        guard += 1
+        const last = all[all.length - 1]!
+        page = await workflowRuns(client, target, 100, { startedAt: last.startedAt, id: last.id })
+        all = mergeRunPage({ runs: all, hasMore }, page, true).runs
+        hasMore = page.hasMore
+      }
+      if (selection.current === target) setRunPage({ runs: all, hasMore })
+    } catch (error) {
+      if (!store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
+    } finally {
+      setHistoryLoading(false)
+    }
+  }
+
+  function toggleHistory() {
+    const next = !historyOpen
+    setHistoryOpen(next)
+    if (next && selected) void loadAllHistory(selected)
+  }
+
+  async function deleteCurrentPath() {
+    setConfirmPathDelete(false)
+    if (!pathDraft?.id) {
+      setSelected(null)
+      return
+    }
+    try {
+      await deletePath(await store.ready(), pathDraft.id)
+      window.dispatchEvent(new Event('codync:paths-changed'))
+      setSelected(null)
+      setNotice('路径已删除')
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : String(error))
+    }
+  }
+
   const pinned = selected ? isWorkflowPinned(store.computer.id, selected) : false
-  const stepMap = latestStepByNode(steps)
-  const calls = steps.filter((step) => step.nodeId.startsWith('call-') && !shown.nodes.some((node) => node.id === step.nodeId))
+  const stepMap = latestStepByNode(canvasSteps)
+  const calls = isPath ? [] : steps.filter((step) => step.nodeId.startsWith('call-') && !shown.nodes.some((node) => node.id === step.nodeId))
 
   return (
     <div className="workflows-page" ref={page}>
     <div className="workflows">
-      {bar.end && selected && store.buildsWorkflowsInThreads ? createPortal(<IconButton title={chatting ? 'Hide chat' : 'Show chat'} icon="sidebar.right" size={28} onClick={() => setChatOpen(!chatOpen)} />, bar.end) : null}
+      {bar.end && selected && !isPath && store.buildsWorkflowsInThreads ? createPortal(<IconButton title={chatting ? 'Hide chat' : 'Show chat'} icon="sidebar.right" size={28} onClick={() => setChatOpen(!chatOpen)} />, bar.end) : null}
       {chrome || !selected ? (
-      <WorkflowHud
-        title={summary?.title ?? ''}
-        researchRunId={ready && !previewId && researchRun?.source === 'research' ? researchRun.id : undefined}
-        researchState={ready && !previewId && !historical && (!live || reviewing) ? researchLabel(summary, graph) : undefined}
-        enabled={summary?.enabled ?? true}
-        graph={ready ? shown : null}
-        steps={[...stepMap.values()]}
-        live={live}
-        starting={starting}
-        runs={runs}
-        hasMore={hasMore}
-        followLive={viewed === null}
-        viewing={viewed}
-        versions={versions}
-        previewId={previewId}
-        previewLabel={versionLabelText}
-        pinned={pinned}
-        notice={notice}
-        scripted={source === 'script'}
-        canUndo={!versionGraph && !historical && undoable.undo}
-        canRedo={!versionGraph && !historical && undoable.redo}
-        onUndo={undo}
-        onRedo={redo}
-        onRename={() => { setName(summary?.title ?? ''); setRenaming(true) }}
-        onDuplicate={() => void duplicate()}
-        onDelete={() => setConfirmDelete(true)}
-        onPin={() => selected && pinWorkflow(store.computer.id, selected, !pinned)}
-        onEnabled={(enabled) => void toggle(enabled)}
-        onRun={() => void run()}
-        onStop={() => void stop()}
-        onLatest={() => { showCurrent(); followRef.current = true; runIdRef.current = null; setViewed(null); sync(selected, dirtyRef.current) }}
-        onRunOpen={(id) => void showRun(id)}
-        onOlder={() => void older()}
-        onLoadVersions={() => void loadVersions()}
-        onPreview={(version) => void preview(version)}
-        onShowCurrent={showCurrent}
-        onRestore={() => void restore()}
-        onScript={options.script ? () => void openScript() : undefined}
-        onShowHistory={() => void refreshRuns()}
-      />
+        isPath ? (
+          <WorkflowHud
+            title={pathDraft?.title ?? ''}
+            enabled
+            graph={pathShown}
+            steps={pathSteps}
+            live={pathLive}
+            starting={pathStarting}
+            runs={pathRuns}
+            followLive={pathViewedRun === null}
+            viewing={pathViewing}
+            versions={[]}
+            previewId={null}
+            previewLabel={null}
+            pinned={false}
+            notice={pathError ?? (pathDraft && pathIssues.length ? `路径检查：${pathIssues[0]}${pathIssues.length > 1 ? `（另有 ${pathIssues.length - 1} 项）` : ''}` : notice)}
+            scripted={false}
+            canUndo={false}
+            canRedo={false}
+            path={{
+              bindBot: pathDraft?.bind_bot ?? '',
+              bots: pathBots,
+              dirty: pathDirty,
+              saving: pathSaving,
+              onBindBot: (id) => {
+                setPathDraft((current) => (current ? { ...current, bind_bot: id } : current))
+                setPathDirty(true)
+              },
+              onSave: () => void saveCurrentPath(),
+            }}
+            historyOpen={historyOpen}
+            onUndo={() => {}}
+            onRedo={() => {}}
+            onRename={() => { setPathName(pathDraft?.title ?? ''); setPathRenaming(true) }}
+            onDuplicate={() => {}}
+            onDelete={() => setConfirmPathDelete(true)}
+            onPin={() => {}}
+            onEnabled={() => {}}
+            onRun={openPathRunDialog}
+            onStop={() => void actPath('stop')}
+            onLatest={() => setPathViewedRun(null)}
+            onLoadVersions={() => {}}
+            onPreview={() => {}}
+            onShowCurrent={() => {}}
+            onRestore={() => {}}
+            onToggleHistory={toggleHistory}
+          />
+        ) : (
+          <WorkflowHud
+            title={summary?.title ?? ''}
+            researchRunId={ready && !previewId && researchRun?.source === 'research' ? researchRun.id : undefined}
+            researchState={ready && !previewId && !historical && (!live || reviewing) ? researchLabel(summary, graph) : undefined}
+            enabled={summary?.enabled ?? true}
+            graph={ready ? shown : null}
+            steps={[...stepMap.values()]}
+            live={live}
+            starting={starting}
+            runs={runs}
+            followLive={viewed === null}
+            viewing={viewed}
+            versions={versions}
+            previewId={previewId}
+            previewLabel={versionLabelText}
+            pinned={pinned}
+            notice={notice}
+            scripted={source === 'script'}
+            canUndo={!versionGraph && !historical && undoable.undo}
+            canRedo={!versionGraph && !historical && undoable.redo}
+            historyOpen={historyOpen}
+            onUndo={undo}
+            onRedo={redo}
+            onRename={() => { setName(summary?.title ?? ''); setRenaming(true) }}
+            onDuplicate={() => void duplicate()}
+            onDelete={() => setConfirmDelete(true)}
+            onPin={() => selected && pinWorkflow(store.computer.id, selected, !pinned)}
+            onEnabled={(enabled) => void toggle(enabled)}
+            onRun={() => void run()}
+            onStop={() => void stop()}
+            onLatest={() => { showCurrent(); followRef.current = true; runIdRef.current = null; setViewed(null); sync(selected, dirtyRef.current) }}
+            onLoadVersions={() => void loadVersions()}
+            onPreview={(version) => void preview(version)}
+            onShowCurrent={showCurrent}
+            onRestore={() => void restore()}
+            onScript={options.script ? () => void openScript() : undefined}
+            onToggleHistory={toggleHistory}
+          />
+        )
       ) : null}
-      {selected && ready ? (
+      {selected && (isPath ? pathDraft !== null && pathGraph !== null : ready) ? (
         <WorkflowCanvas
           workflowId={selected}
-          graph={shown}
-          readOnly={versionGraph !== null || historical}
-          scripted={source === 'script'}
-          ready={ready}
+          graph={isPath ? pathShown : shown}
+          readOnly={isPath ? pathHistorical : versionGraph !== null || historical}
+          scripted={isPath ? false : source === 'script'}
+          pathMode={isPath}
+          ready={isPath ? true : ready}
           steps={stepMap}
           now={now}
-          onEdit={edit}
-          onUndo={undo}
-          onRedo={redo}
-          onRun={() => void run()}
-          onRunFrom={(nodeId) => void run(nodeId)}
-          onRunStep={options.singleStep ? (nodeId) => void step(nodeId) : undefined}
-          onRetry={(stepId) => void retry(stepId)}
-          onDecide={(stepId, approved) => void decide(stepId, approved)}
-          onStopStep={(stepId) => void haltStep(stepId)}
+          onEdit={isPath ? onPathEdit : edit}
+          onUndo={isPath ? () => {} : undo}
+          onRedo={isPath ? () => {} : redo}
+          onRun={isPath ? openPathRunDialog : () => void run()}
+          onRunFrom={isPath ? () => openPathRunDialog() : (nodeId) => void run(nodeId)}
+          onRunStep={isPath ? undefined : options.singleStep ? (nodeId) => void step(nodeId) : undefined}
+          onRetry={isPath ? () => void actPath('retry') : (stepId) => void retry(stepId)}
+          onDecide={isPath ? (stepId, approved) => void actPath('decision', { step_id: stepId, approved }) : (stepId, approved) => void decide(stepId, approved)}
+          onStopStep={isPath ? () => void actPath('stop') : (stepId) => void haltStep(stepId)}
           onChrome={setChrome}
         />
       ) : selected ? <div className="workflow-viewport" /> : (
@@ -478,6 +817,22 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
           </VStack>
         </div>
       )}
+      <WorkflowHistoryPanel
+        open={historyOpen}
+        title={isPath ? (pathDraft?.title ?? '') : (summary?.title ?? '')}
+        runs={isPath ? pathRuns : runs}
+        loading={historyLoading}
+        followLive={isPath ? pathViewedRun === null : viewed === null}
+        viewingId={isPath ? pathViewedRun?.id ?? null : viewed?.id ?? null}
+        hasMore={isPath ? false : hasMore}
+        onSelect={(run) => { if (isPath) void showPathRun(run.id); else void showRun(run.id) }}
+        onLatest={() => {
+          if (isPath) { setPathViewedRun(null); setPathError(null) }
+          else { showCurrent(); followRef.current = true; runIdRef.current = null; setViewed(null); sync(selected, dirtyRef.current) }
+        }}
+        onLoadMore={isPath ? undefined : () => void older()}
+        onClose={() => setHistoryOpen(false)}
+      />
       {calls.length > 0 ? (
         <div className="workflow-calls">
           {calls.map((step) => (
@@ -514,9 +869,23 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
       <Dialog open={scriptOpen} cardClassName="workflow-script-dialog" title={tr('Script')} actions={[{ title: 'Save', action: () => void saveScript() }]} onClose={() => setScriptOpen(false)}>
         <textarea className="workflow-input workflow-script" aria-label={tr('Script')} value={scriptText} onChange={(event) => { scriptDirty.current = true; setScriptText(event.target.value) }} />
       </Dialog>
+      <Dialog open={pathRenaming} title="重命名路径" actions={[{ title: '保存', action: () => { setPathRenaming(false); if (pathDraft) { setPathDraft({ ...pathDraft, title: pathName.trim() || '新路径' }); setPathDirty(true) } } }]} onClose={() => setPathRenaming(false)}>
+        <input className="workflow-input" data-autofocus aria-label="路径名称" value={pathName} onChange={(event) => setPathName(event.target.value)} />
+      </Dialog>
+      <Dialog open={confirmPathDelete} title={`删除路径“${pathDraft?.title ?? ''}”？`} message="运行记录会保留，但之后不能再启动这条路径。"
+        actions={[{ title: '删除路径', destructive: true, action: () => void deleteCurrentPath() }]} onClose={() => setConfirmPathDelete(false)} />
+      <Dialog open={pathInputOpen} title="运行路径" message={pathDraft?.title}
+        actions={[{ title: pathStarting ? '启动中…' : '运行', disabled: pathStarting, action: () => void startPathRunNow() }]}
+        onClose={() => setPathInputOpen(false)}>
+        <VStack gap={8}>
+          <Text size="caption" tone="secondary">运行输入（JSON）</Text>
+          <textarea data-autofocus className="workflow-input workflow-run-input" rows={8} spellCheck={false} value={pathInput} onChange={(event) => setPathInput(event.target.value)} />
+          {pathIssues.length ? <Text size="caption" tone="attention">运行前还需修正：{pathIssues[0]}{pathIssues.length > 1 ? `（另有 ${pathIssues.length - 1} 项）` : ''}</Text> : null}
+        </VStack>
+      </Dialog>
     </div>
       <ChatSidePanel open={chatting} filled={!chatPanel.beside} width={chatPanel.width} max={chatPanel.max} onResize={(w) => setChatWidth(chatPanel.fit(w))}>
-        {selected ? <WorkflowChat key={selected} workflowId={selected} roster={roster} openChat={openChat} /> : null}
+        {selected && !isPath ? <WorkflowChat key={selected} workflowId={selected} roster={roster} openChat={openChat} /> : null}
       </ChatSidePanel>
     </div>
   )
@@ -752,15 +1121,7 @@ export function WorkflowsView({ focus, onFocused, shown: lastShown, onShown, ros
     if (!open) setSolo((current) => current.filter((step) => !run.steps.some((item) => item.nodeId === step.nodeId)))
   }
 
-  async function refreshRuns() {
-    if (!selected) return
-    try {
-      const page = await workflowRuns(await store.ready(), selected, 20)
-      if (selection.current === selected) setRunPage((current) => mergeRunPage(current, page))
-    } catch (error) {
-      if (selection.current === selected && !store.reportWorkflowFailure(error)) setNotice(error instanceof Error ? error.message : String(error))
-    }
-  }
+
 }
 
 function runTone(status: string): 'text' | 'added' | 'danger' | 'attention' | 'secondary' {
